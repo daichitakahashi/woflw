@@ -6,7 +6,16 @@
     "indentWidth": 2
   },
   "files": {
-    "includes": ["src/**/*.ts", "examples/**/*.ts", "!**/*.json"]
+    "includes": [
+      "src/**/*.ts",
+      "examples/**/*.ts",
+      "demo/**/*.ts",
+      "demo/**/*.tsx",
+      "scripts/**/*.ts",
+      "demo/**/*.css",
+      "!demo/server/env.d.ts",
+      "!**/*.json"
+    ]
   },
   "assist": {
     "actions": {

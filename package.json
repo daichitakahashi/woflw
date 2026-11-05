@@ -4,23 +4,35 @@
   "description": "Valibot workflow DSL and pure transition engine",
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p demo/client && tsc --noEmit -p demo/server",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "dev": "pnpm demo:db && vite --config demo/vite.config.ts",
+    "demo:db": "wrangler d1 migrations apply woflw-demo --local",
+    "build": "vite build --config demo/vite.config.ts",
+    "demo:types": "wrangler types demo/server/env.d.ts",
+    "demo:smoke": "node scripts/smoke-demo.ts"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "packageManager": "pnpm@10.23.0",
   "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "valibot": "^1.5.0"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.4",
+    "@cloudflare/vite-plugin": "^1.67.0",
     "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.0"
+    "vite": "^8.3.5",
+    "vitest": "^5.1.0",
+    "wrangler": "^4.157.0"
   },
   "type": "module",
   "private": true,

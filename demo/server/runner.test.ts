@@ -1,0 +1,207 @@
+import { expect, test } from "vitest";
+import type { Command, Effect, WorkflowState } from "../../src/workflow.ts";
+import { initialState, transition } from "../../src/workflow.ts";
+import { sealRequest } from "./definition.ts";
+import type { Runtime } from "./runner.ts";
+import { runWorkflow } from "./runner.ts";
+
+const occurredAt = "2026-11-04T00:00:00.000Z";
+function start() {
+  const result = transition(sealRequest, initialState(sealRequest), {
+    type: "complete",
+    commandId: "start",
+    expectedVisitId: "visit:1",
+    occurredAt,
+    stepId: "request",
+    input: { documentKey: "original.pdf", destination: "取引先" },
+  });
+  if (result.type !== "accepted") throw new Error(result.reason);
+  return { initialState: result.state, failFirstEffect: false };
+}
+function commands(): Command[] {
+  return [
+    {
+      type: "complete",
+      stepId: "approval",
+      input: {},
+      commandId: "approve-1",
+      expectedVisitId: "visit:2",
+      occurredAt,
+    },
+    {
+      type: "return",
+      target: "request",
+      reason: "宛先修正",
+      commandId: "return",
+      expectedVisitId: "visit:3",
+      occurredAt,
+    },
+    {
+      type: "complete",
+      stepId: "request",
+      input: { documentKey: "original.pdf", destination: "修正先" },
+      commandId: "resubmit",
+      expectedVisitId: "visit:4",
+      occurredAt,
+    },
+    {
+      type: "complete",
+      stepId: "completion",
+      input: {},
+      commandId: "wrong-step",
+      expectedVisitId: "visit:5",
+      occurredAt,
+    },
+    {
+      type: "complete",
+      stepId: "approval",
+      input: {},
+      commandId: "approve-2",
+      expectedVisitId: "visit:5",
+      occurredAt,
+    },
+    {
+      type: "complete",
+      stepId: "completion",
+      input: { scannedDocumentKey: "scanned.pdf" },
+      commandId: "finish",
+      expectedVisitId: "visit:6",
+      occurredAt,
+    },
+  ];
+}
+function harness() {
+  const stepResults = new Map<string, string | WorkflowState>();
+  const events = new Map<string, Command>();
+  const pending = commands();
+  const names: string[] = [];
+  const effects: Effect[] = [];
+  const published: WorkflowState[] = [];
+  const receipts: { id: string; type: string }[] = [];
+  let interruptAt: string | null = null;
+  const runtime: Runtime = {
+    doEffect: async (name, callback) => {
+      names.push(name);
+      if (name === interruptAt) throw new Error("interrupted");
+      const cached = stepResults.get(name);
+      if (cached !== undefined) {
+        if (typeof cached !== "string") throw new Error("Wrong cached type");
+        return cached;
+      }
+      const result = await callback();
+      stepResults.set(name, result);
+      return result;
+    },
+    doState: async (name, callback) => {
+      names.push(name);
+      if (name === interruptAt) throw new Error("interrupted");
+      const cached = stepResults.get(name);
+      if (cached !== undefined) {
+        if (typeof cached === "string") throw new Error("Wrong cached type");
+        return structuredClone(cached);
+      }
+      const result = await callback();
+      stepResults.set(name, structuredClone(result));
+      return result;
+    },
+    waitForCommand: async (name) => {
+      names.push(`wait:${name}`);
+      const cached = events.get(name);
+      if (cached) return cached;
+      const command = pending.shift();
+      if (!command) throw new Error("No command");
+      events.set(name, command);
+      return command;
+    },
+    publish: async (state) => {
+      published.push(state);
+    },
+    execute: async (effect) => {
+      effects.push(effect);
+    },
+    recordCommand: async (id, result) => {
+      receipts.push({ id, type: result.type });
+    },
+    now: () => occurredAt,
+  };
+  return {
+    runtime,
+    names,
+    effects,
+    published,
+    receipts,
+    interrupt: (name: string | null) => {
+      interruptAt = name;
+    },
+  };
+}
+
+test("replays the same durable steps, waits, returns and inputs without rerunning cached callbacks", async () => {
+  const h = harness();
+  const payload = start();
+  const state = await runWorkflow(payload, h.runtime);
+  const trace = [...h.names];
+  expect(state.status).toBe("completed");
+  expect(state.visits.map((visit) => visit.stepId)).toEqual([
+    "request",
+    "approval",
+    "completion",
+    "request",
+    "approval",
+    "completion",
+  ]);
+  expect(h.effects.map((effect) => effect.id)).toEqual([
+    "visit:1:onComplete",
+    "visit:4:onComplete",
+    "visit:6:onComplete",
+  ]);
+  expect(h.receipts.find((item) => item.id === "wrong-step")?.type).toBe(
+    "rejected",
+  );
+  const writes = h.published.length;
+  h.names.length = 0;
+  const replayed = await runWorkflow(
+    JSON.parse(JSON.stringify(payload)),
+    h.runtime,
+  );
+  expect(h.names).toEqual(trace);
+  expect(replayed).toEqual(state);
+  expect(h.effects).toHaveLength(3);
+  expect(h.published).toHaveLength(writes);
+  expect(h.receipts).toHaveLength(6);
+});
+
+test("resumes after an effect succeeded but before its state was persisted", async () => {
+  const h = harness();
+  const payload = start();
+  h.interrupt("persist:2");
+  await expect(runWorkflow(payload, h.runtime)).rejects.toThrow("interrupted");
+  expect(h.effects).toHaveLength(1);
+  expect(h.published).toHaveLength(0);
+  h.interrupt(null);
+  const state = await runWorkflow(payload, h.runtime);
+  expect(state.status).toBe("completed");
+  expect(
+    h.effects.filter((effect) => effect.id === "visit:1:onComplete"),
+  ).toHaveLength(1);
+  expect(state.history.filter((entry) => entry.type === "return")).toHaveLength(
+    1,
+  );
+});
+
+test("effect retry preserves the same accepted input and effect ID", async () => {
+  const h = harness();
+  const attempts: Effect[] = [];
+  h.runtime.execute = async (effect) => {
+    attempts.push(effect);
+    if (attempts.length === 1) throw new Error("temporary effect failure");
+  };
+  const payload = start();
+  await expect(runWorkflow(payload, h.runtime)).rejects.toThrow(
+    "temporary effect failure",
+  );
+  const state = await runWorkflow(payload, h.runtime);
+  expect(state.status).toBe("completed");
+  expect(attempts[0]).toEqual(attempts[1]);
+  expect(payload.initialState.history).toHaveLength(1);
+});
