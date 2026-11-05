@@ -1415,3 +1415,32 @@ pre {
     font-size: 9px;
   }
 }
+.workflow-nav {
+  border: 0;
+  width: 100%;
+  text-align: left;
+  justify-content: flex-start;
+  background: transparent;
+  color: #8b8fa1;
+}
+.workflow-nav.selected {
+  background: #f1effc;
+  color: #665bc4;
+}
+@media (max-width: 700px) {
+  .sidebar {
+    flex-wrap: wrap;
+  }
+  .sidebar .workflow-nav {
+    display: flex;
+    width: auto;
+    margin-top: 0;
+    padding: 8px;
+  }
+  .sidebar .workflow-nav > span {
+    margin-left: 5px;
+  }
+  .step strong {
+    white-space: normal;
+  }
+}

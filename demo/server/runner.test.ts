@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { Command, Effect, WorkflowState } from "../../src/workflow.ts";
 import { initialState, transition } from "../../src/workflow.ts";
-import { sealRequest } from "./definition.ts";
+import { expenseRequest, sealRequest } from "./definition.ts";
 import type { Runtime } from "./runner.ts";
 import { runWorkflow } from "./runner.ts";
 
@@ -70,10 +70,9 @@ function commands(): Command[] {
     },
   ];
 }
-function harness() {
+function harness(pending = commands()) {
   const stepResults = new Map<string, string | WorkflowState>();
   const events = new Map<string, Command>();
-  const pending = commands();
   const names: string[] = [];
   const effects: Effect[] = [];
   const published: WorkflowState[] = [];
@@ -139,7 +138,7 @@ function harness() {
 test("replays the same durable steps, waits, returns and inputs without rerunning cached callbacks", async () => {
   const h = harness();
   const payload = start();
-  const state = await runWorkflow(payload, h.runtime);
+  const state = await runWorkflow(sealRequest, payload, h.runtime);
   const trace = [...h.names];
   expect(state.status).toBe("completed");
   expect(state.visits.map((visit) => visit.stepId)).toEqual([
@@ -161,6 +160,7 @@ test("replays the same durable steps, waits, returns and inputs without rerunnin
   const writes = h.published.length;
   h.names.length = 0;
   const replayed = await runWorkflow(
+    sealRequest,
     JSON.parse(JSON.stringify(payload)),
     h.runtime,
   );
@@ -175,11 +175,13 @@ test("resumes after an effect succeeded but before its state was persisted", asy
   const h = harness();
   const payload = start();
   h.interrupt("persist:2");
-  await expect(runWorkflow(payload, h.runtime)).rejects.toThrow("interrupted");
+  await expect(runWorkflow(sealRequest, payload, h.runtime)).rejects.toThrow(
+    "interrupted",
+  );
   expect(h.effects).toHaveLength(1);
   expect(h.published).toHaveLength(0);
   h.interrupt(null);
-  const state = await runWorkflow(payload, h.runtime);
+  const state = await runWorkflow(sealRequest, payload, h.runtime);
   expect(state.status).toBe("completed");
   expect(
     h.effects.filter((effect) => effect.id === "visit:1:onComplete"),
@@ -197,11 +199,98 @@ test("effect retry preserves the same accepted input and effect ID", async () =>
     if (attempts.length === 1) throw new Error("temporary effect failure");
   };
   const payload = start();
-  await expect(runWorkflow(payload, h.runtime)).rejects.toThrow(
+  await expect(runWorkflow(sealRequest, payload, h.runtime)).rejects.toThrow(
     "temporary effect failure",
   );
-  const state = await runWorkflow(payload, h.runtime);
+  const state = await runWorkflow(sealRequest, payload, h.runtime);
   expect(state.status).toBe("completed");
   expect(attempts[0]).toEqual(attempts[1]);
   expect(payload.initialState.history).toHaveLength(1);
+});
+
+test("runs and replays a second four-step workflow with different IDs using the same runtime", async () => {
+  const begun = transition(expenseRequest, initialState(expenseRequest), {
+    type: "complete",
+    stepId: "claim",
+    input: { purpose: "交通費", amount: 3200, receiptKey: "receipt.pdf" },
+    commandId: "start",
+    expectedVisitId: "visit:1",
+    occurredAt,
+  });
+  if (begun.type !== "accepted") throw new Error(begun.reason);
+  const pending: Command[] = [
+    {
+      type: "complete",
+      stepId: "managerReview",
+      input: {},
+      commandId: "review",
+      expectedVisitId: "visit:2",
+      occurredAt,
+    },
+    {
+      type: "return",
+      target: "claim",
+      reason: "金額を修正",
+      commandId: "return",
+      expectedVisitId: "visit:3",
+      occurredAt,
+    },
+    {
+      type: "complete",
+      stepId: "claim",
+      input: { purpose: "交通費", amount: 3000, receiptKey: "receipt.pdf" },
+      commandId: "revise",
+      expectedVisitId: "visit:4",
+      occurredAt,
+    },
+    {
+      type: "complete",
+      stepId: "managerReview",
+      input: {},
+      commandId: "review-2",
+      expectedVisitId: "visit:5",
+      occurredAt,
+    },
+    {
+      type: "complete",
+      stepId: "payment",
+      input: { transferReference: "T-1" },
+      commandId: "pay",
+      expectedVisitId: "visit:6",
+      occurredAt,
+    },
+    {
+      type: "complete",
+      stepId: "confirmation",
+      input: {},
+      commandId: "confirm",
+      expectedVisitId: "visit:7",
+      occurredAt,
+    },
+  ];
+  const h = harness(pending);
+  const payload = { initialState: begun.state, failFirstEffect: false };
+  const done = await runWorkflow(expenseRequest, payload, h.runtime);
+  expect(done.status).toBe("completed");
+  expect(done.visits.map((visit) => visit.stepId)).toEqual([
+    "claim",
+    "managerReview",
+    "payment",
+    "claim",
+    "managerReview",
+    "payment",
+    "confirmation",
+  ]);
+  expect(h.effects.map((effect) => effect.stepId)).toEqual([
+    "claim",
+    "claim",
+    "payment",
+  ]);
+  expect(done.visits[0]?.input).toMatchObject({ amount: 3200 });
+  expect(done.visits[3]?.input).toMatchObject({ amount: 3000 });
+  const trace = [...h.names];
+  h.names.length = 0;
+  expect(await runWorkflow(expenseRequest, payload, h.runtime)).toEqual(done);
+  expect(h.names).toEqual(trace);
+  expect(h.effects).toHaveLength(3);
 });

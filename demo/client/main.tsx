@@ -1,56 +1,22 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import * as v from "valibot";
-import type { HistoryEntry, Json, WorkflowState } from "../../src/workflow.ts";
-import { completionSchema, requestSchema, stepInfo } from "../shared/schema.ts";
+import type {
+  Json,
+  WorkflowDescription,
+  WorkflowState,
+} from "../../src/workflow.ts";
+import { getHistory, initialState, inspect } from "../../src/workflow.ts";
+import { getWorkflow, workflows } from "../shared/schema.ts";
 import type { InstanceDetail, InstanceSummary } from "../shared/types.ts";
 import "./style.css";
 
-type Fields = Record<string, string>;
-const emptyFields: Fields = {
-  documentKey: "",
-  destination: "",
-  scannedDocumentKey: "",
-};
-const steps = ["request", "approval", "completion"] as const;
-const fieldsByStep = {
-  request: [
-    {
-      key: "documentKey",
-      label: "申請書類のキー",
-      placeholder: "documents/契約書.pdf",
-      hint: "保存済み書類を識別するキーを入力します。",
-    },
-    {
-      key: "destination",
-      label: "提出先",
-      placeholder: "例：株式会社サンプル",
-      hint: "捺印した書類の提出先を指定します。",
-    },
-  ],
-  approval: [],
-  completion: [
-    {
-      key: "scannedDocumentKey",
-      label: "捺印済み書類のキー",
-      placeholder: "documents/契約書_捺印済み.pdf",
-      hint: "捺印済み書類を識別するキーを入力します。",
-    },
-  ],
-};
-const reasonLabels: Record<string, string> = {
-  stale_visit:
-    "状態が更新されました。内容を確認して、もう一度操作してください。",
-  duplicate_command: "この操作はすでに受け付けています。",
-  effect_pending: "副作用を実行中です。完了するまでお待ちください。",
-  invalid_input: "入力内容を確認してください。",
-  workflow_completed: "このワークフローは完了しています。",
-};
-function stepLabel(id: string | undefined) {
-  return id && Object.hasOwn(stepInfo, id)
-    ? stepInfo[id as keyof typeof stepInfo].label
-    : (id ?? "—");
-}
+const fallbackWorkflow = (() => {
+  const first = workflows[0];
+  if (!first) throw new Error("No workflow definitions");
+  return first;
+})();
+
 function date(value: string) {
   return new Intl.DateTimeFormat("ja-JP", {
     month: "2-digit",
@@ -61,19 +27,26 @@ function date(value: string) {
     hour12: false,
   }).format(new Date(value));
 }
-function valueAt(input: Json | undefined, key: string) {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return "—";
-  const value = input[key];
-  return typeof value === "string" ? value : "—";
+function statusOf(definition: WorkflowDescription, state: WorkflowState) {
+  const view = inspect(definition, state);
+  switch (view.status) {
+    case "completed":
+      return { text: "完了", className: "success" };
+    case "awaiting_effect":
+      return { text: "処理中", className: "processing" };
+    case "awaiting_input":
+      return { text: `${view.current.title}待ち`, className: "active" };
+  }
 }
-function statusOf(state: WorkflowState) {
-  if (state.status === "completed")
-    return { text: "完了", className: "success" };
-  const visit = state.visits.at(-1);
-  return visit?.status === "awaiting_effect"
-    ? { text: "処理中", className: "processing" }
-    : { text: `${stepLabel(visit?.stepId)}待ち`, className: "active" };
-}
+
+const reasonLabels: Record<string, string> = {
+  stale_visit:
+    "状態が更新されました。内容を確認して、もう一度操作してください。",
+  duplicate_command: "この操作はすでに受け付けています。",
+  effect_pending: "副作用を実行中です。完了するまでお待ちください。",
+  invalid_input: "入力内容を確認してください。",
+  workflow_completed: "このワークフローは完了しています。",
+};
 async function api<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(
     `/api${path}`,
@@ -99,6 +72,29 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
     );
   }
   return response.json() as Promise<T>;
+}
+function InputValues({
+  definition,
+  stepId,
+  input,
+}: {
+  definition: WorkflowDescription;
+  stepId: string;
+  input: Json;
+}) {
+  if (!input || typeof input !== "object") return <span>{String(input)}</span>;
+  return (
+    <>
+      {Object.entries(input).map(([key, value]) => (
+        <div key={key}>
+          <span>{definition.steps[stepId]?.form[key]?.label ?? key}</span>
+          <b>
+            {typeof value === "object" ? JSON.stringify(value) : String(value)}
+          </b>
+        </div>
+      ))}
+    </>
+  );
 }
 function Icon({
   name,
@@ -167,18 +163,22 @@ function Icon({
     </svg>
   );
 }
-function Timeline({ state }: { state: WorkflowState }) {
-  const visits = new Map(state.visits.map((visit) => [visit.id, visit]));
+function Timeline({
+  definition,
+  state,
+}: {
+  definition: WorkflowDescription;
+  state: WorkflowState;
+}) {
   return (
     <ol className="timeline">
-      {state.history.map((event: HistoryEntry) => {
-        const visit = visits.get(event.expectedVisitId);
+      {getHistory(definition, state).map((event) => {
         const isReturn = event.type === "return";
         const title = isReturn
-          ? `${stepLabel(visit?.stepId)}から${stepLabel(event.nextVisitId ? visits.get(event.nextVisitId)?.stepId : undefined)}へ差戻し`
+          ? `${event.from.title}から${event.to.title}へ差戻し`
           : event.type === "effect_succeeded"
-            ? `${stepLabel(visit?.stepId)}の処理が完了`
-            : `${stepLabel(visit?.stepId)}の入力を受理`;
+            ? `${event.from.title}の処理が完了`
+            : `${event.from.title}の入力を受理`;
         return (
           <li key={event.commandId} className={isReturn ? "returned" : ""}>
             <span className="timeline-dot">
@@ -197,23 +197,20 @@ function Timeline({ state }: { state: WorkflowState }) {
               <strong>{title}</strong>
               <time dateTime={event.occurredAt}>{date(event.occurredAt)}</time>
             </div>
-            <span className="visit-tag">{event.expectedVisitId}</span>
-            {event.reason && <p className="return-reason">{event.reason}</p>}
+            <span className="visit-tag">{event.from.visitId}</span>
+            {event.type === "return" && event.reason && (
+              <p className="return-reason">{event.reason}</p>
+            )}
             {event.type === "complete" &&
-              visit?.input &&
-              typeof visit.input === "object" &&
-              Object.keys(visit.input).length > 0 && (
+              typeof event.input === "object" &&
+              event.input !== null &&
+              Object.keys(event.input).length > 0 && (
                 <div className="history-input">
-                  {Object.entries(visit.input).map(([key, val]) => (
-                    <div key={key}>
-                      <span>
-                        {fieldsByStep.request
-                          .concat(fieldsByStep.completion)
-                          .find((field) => field.key === key)?.label ?? key}
-                      </span>
-                      <b>{String(val)}</b>
-                    </div>
-                  ))}
+                  <InputValues
+                    definition={definition}
+                    stepId={event.from.stepId}
+                    input={event.input}
+                  />
                 </div>
               )}
           </li>
@@ -223,27 +220,297 @@ function Timeline({ state }: { state: WorkflowState }) {
   );
 }
 
+type View = Extract<ReturnType<typeof inspect>, { status: "awaiting_input" }>;
+function WorkflowForm({
+  definition,
+  view,
+  isNew,
+  busy,
+  onSubmit,
+  onReturn,
+}: {
+  definition: WorkflowDescription;
+  view: View;
+  isNew: boolean;
+  busy: boolean;
+  onSubmit: (input: Record<string, Json>, failFirst: boolean) => Promise<void>;
+  onReturn: (target: string, reason: string) => Promise<void>;
+}) {
+  const current = view.current;
+  const previous = view.latestInputs.find(
+    (item) => item.stepId === current?.stepId,
+  )?.input;
+  const [fields, setFields] = useState<Record<string, string>>(() =>
+    previous && typeof previous === "object"
+      ? Object.fromEntries(
+          Object.entries(previous).map(([key, value]) => [key, String(value)]),
+        )
+      : {},
+  );
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [failFirst, setFailFirst] = useState(false);
+  const [returning, setReturning] = useState(false);
+  const [target, setTarget] = useState(
+    view.availableActions.returnTo[0]?.stepId ?? "",
+  );
+  const [reason, setReason] = useState("");
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const input = Object.fromEntries(
+      Object.entries(current.form).flatMap(([key, field]) => {
+        const value = fields[key] ?? "";
+        if (field.required === false && value === "") return [];
+        return [
+          [
+            key,
+            field.type === "number" && value.trim() !== ""
+              ? Number(value)
+              : value,
+          ],
+        ];
+      }),
+    );
+    const result = v.safeParse(current.input, input);
+    if (!result.success) {
+      const issues: Record<string, string> = {};
+      for (const issue of result.issues) {
+        const key = issue.path?.[0]?.key;
+        if (typeof key === "string") issues[key] = issue.message;
+      }
+      setErrors(issues);
+      return;
+    }
+    setErrors({});
+    // Send original schema INPUT; the server performs the authoritative transformation.
+    await onSubmit(input, failFirst);
+  }
+  return (
+    <>
+      <div className="form-heading">
+        <div className="form-icon">
+          <Icon
+            name={Object.keys(current.form).length ? "file" : "check"}
+            size={22}
+          />
+        </div>
+        <div>
+          <h2>{isNew ? `新しい${definition.title}` : current.title}</h2>
+          <p>
+            {current.description ||
+              "内容を確認し、次のステップに進んでください。"}
+          </p>
+        </div>
+      </div>
+      {view.latestInputs
+        .filter(
+          (item) =>
+            item.stepId !== current.stepId &&
+            typeof item.input === "object" &&
+            item.input !== null &&
+            Object.keys(item.input).length > 0,
+        )
+        .map((item) => (
+          <div className="request-summary" key={item.stepId}>
+            <div className="summary-label">{item.title}の入力内容</div>
+            <div className="history-input">
+              <InputValues
+                definition={definition}
+                stepId={item.stepId}
+                input={item.input}
+              />
+            </div>
+          </div>
+        ))}
+      <form onSubmit={(event) => void submit(event)} noValidate>
+        {Object.entries(current.form).map(([key, field]) => (
+          <div className="field" key={key}>
+            <label htmlFor={key}>
+              {field.label}
+              <span
+                className={field.required === false ? "optional" : "required"}
+              >
+                {field.required === false ? "任意" : "必須"}
+              </span>
+            </label>
+            {field.type === "textarea" ? (
+              <textarea
+                id={key}
+                value={fields[key] ?? ""}
+                onChange={(event) =>
+                  setFields({ ...fields, [key]: event.target.value })
+                }
+                placeholder={field.placeholder}
+                aria-invalid={!!errors[key]}
+                aria-describedby={`${key}-hint`}
+                disabled={busy}
+                rows={3}
+              />
+            ) : (
+              <input
+                id={key}
+                type={field.type ?? "text"}
+                value={fields[key] ?? ""}
+                onChange={(event) =>
+                  setFields({ ...fields, [key]: event.target.value })
+                }
+                placeholder={field.placeholder}
+                aria-invalid={!!errors[key]}
+                aria-describedby={`${key}-hint`}
+                disabled={busy}
+              />
+            )}
+            <p
+              id={`${key}-hint`}
+              className={errors[key] ? "field-error" : "field-hint"}
+            >
+              {errors[key] ?? field.description}
+            </p>
+          </div>
+        ))}
+        {Object.keys(current.form).length > 0 && (
+          <button
+            type="button"
+            className="sample-button"
+            onClick={() => {
+              setFields(
+                Object.fromEntries(
+                  Object.entries(current.form).map(([key, field]) => [
+                    key,
+                    String(field.example ?? ""),
+                  ]),
+                ),
+              );
+              setErrors({});
+            }}
+          >
+            サンプルデータを入力
+            <Icon name="arrow" size={14} />
+          </button>
+        )}
+        {isNew && definition.steps[current.stepId]?.hasEffect && (
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={failFirst}
+              onChange={(event) => setFailFirst(event.target.checked)}
+            />
+            <span>
+              初回の副作用を一度だけ失敗させる
+              <small>Workflows の自動再試行を確認できます</small>
+            </span>
+          </label>
+        )}
+        <div className="form-actions">
+          {view.availableActions.returnTo.length > 0 ? (
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => setReturning(!returning)}
+            >
+              <Icon name="return" size={16} />
+              差戻し
+            </button>
+          ) : (
+            <span className="save-note">
+              <span className="live-dot" />
+              入力内容はスキーマで検証されます
+            </span>
+          )}
+          <button
+            type="submit"
+            className="primary"
+            disabled={busy || !view.availableActions.complete}
+          >
+            {busy && <span className="spinner" />}
+            {isNew ? "ワークフローを開始" : current.actionLabel}
+            <Icon name="arrow" size={17} />
+          </button>
+        </div>
+      </form>
+      {returning && (
+        <form
+          className="return-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void onReturn(target, reason);
+          }}
+        >
+          <h3>過去のステップへ差戻し</h3>
+          <div className="field">
+            <label htmlFor="return-target">差戻し先</label>
+            <select
+              id="return-target"
+              value={target}
+              onChange={(event) => setTarget(event.target.value)}
+            >
+              {view.availableActions.returnTo.map((item) => (
+                <option key={item.stepId} value={item.stepId}>
+                  {item.title}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="return-reason">
+              理由<span className="optional">任意</span>
+            </label>
+            <textarea
+              id="return-reason"
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              placeholder="修正してほしい内容を入力してください"
+              rows={3}
+            />
+          </div>
+          <div className="return-actions">
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => setReturning(false)}
+            >
+              キャンセル
+            </button>
+            <button
+              type="submit"
+              className="return-submit"
+              disabled={
+                busy ||
+                !view.availableActions.returnTo.some(
+                  (item) => item.stepId === target,
+                )
+              }
+            >
+              差し戻す
+              <Icon name="return" size={15} />
+            </button>
+          </div>
+        </form>
+      )}
+    </>
+  );
+}
+
 function App() {
   const [instances, setInstances] = useState<InstanceSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     new URLSearchParams(location.search).get("instance"),
   );
+  const [workflowName, setWorkflowName] = useState(
+    () =>
+      new URLSearchParams(location.search).get("workflow") ??
+      workflows[0]?.name ??
+      "",
+  );
   const [detail, setDetail] = useState<InstanceDetail | null>(null);
-  const [fields, setFields] = useState<Fields>(emptyFields);
-  const [errors, setErrors] = useState<Fields>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [failFirst, setFailFirst] = useState(false);
-  const [returning, setReturning] = useState(false);
-  const [returnTarget, setReturnTarget] = useState("request");
-  const [returnReason, setReturnReason] = useState("");
   const [tab, setTab] = useState<"history" | "effects" | "data">("history");
   const [dataTab, setDataTab] = useState<"state" | "payload">("state");
-
   useEffect(() => {
-    let active = true;
-    let inFlight = false;
-    const refresh = async () => {
+    let active = true,
+      inFlight = false;
+    async function refresh() {
       if (inFlight) return;
       inFlight = true;
       try {
@@ -255,7 +522,14 @@ function App() {
         ]);
         if (active) {
           setInstances(list);
-          setDetail(item);
+          setDetail((previous) =>
+            previous &&
+            item &&
+            previous.id === item.id &&
+            previous.state.history.length > item.state.history.length
+              ? previous
+              : item,
+          );
         }
       } catch (err) {
         if (active)
@@ -265,7 +539,7 @@ function App() {
       } finally {
         inFlight = false;
       }
-    };
+    }
     void refresh();
     const timer = window.setInterval(() => void refresh(), 1000);
     return () => {
@@ -273,57 +547,28 @@ function App() {
       window.clearInterval(timer);
     };
   }, [selectedId]);
-
-  function select(id: string | null) {
+  const definition =
+    getWorkflow(detail?.state.workflowName ?? workflowName) ?? fallbackWorkflow;
+  const view = inspect(definition, detail?.state ?? initialState(definition));
+  const current = view.current;
+  const isComplete = view.status === "completed";
+  const activeIndex = current
+    ? definition.order.indexOf(current.stepId)
+    : definition.order.length;
+  const visibleInstances = instances.filter(
+    (item) => item.state.workflowName === definition.name,
+  );
+  const status = detail ? statusOf(definition, detail.state) : null;
+  function select(name: string, id: string | null = null) {
+    setWorkflowName(name);
     setSelectedId(id);
     setDetail(null);
-    setFields(emptyFields);
-    setErrors({});
     setError("");
-    setReturning(false);
     const url = new URL(location.href);
+    url.searchParams.set("workflow", name);
     if (id) url.searchParams.set("instance", id);
     else url.searchParams.delete("instance");
     history.replaceState(null, "", url);
-  }
-  const current = detail?.state.visits.at(-1);
-  const currentStep = !selectedId ? "request" : current?.stepId;
-  const editableStep =
-    currentStep === "request" ||
-    currentStep === "approval" ||
-    currentStep === "completion"
-      ? currentStep
-      : "request";
-  const activeIndex = steps.indexOf(editableStep);
-  const isComplete = detail?.state.status === "completed";
-  const isProcessing = current?.status === "awaiting_effect";
-  const latestRequest = detail?.state.visits
-    .filter((visit) => visit.stepId === "request" && visit.input !== undefined)
-    .at(-1);
-  const status = detail ? statusOf(detail.state) : null;
-
-  function checkedInput(): Fields | null {
-    const input = Object.fromEntries(
-      fieldsByStep[editableStep].map(({ key }) => [key, fields[key] ?? ""]),
-    );
-    const schema =
-      editableStep === "request"
-        ? requestSchema
-        : editableStep === "completion"
-          ? completionSchema
-          : v.object({});
-    const result = v.safeParse(schema, input);
-    if (result.success) {
-      setErrors({});
-      return input;
-    }
-    const issues: Fields = {};
-    for (const issue of result.issues) {
-      const key = issue.path?.[0]?.key;
-      if (typeof key === "string") issues[key] = issue.message;
-    }
-    setErrors(issues);
-    return null;
   }
   async function send(command: unknown) {
     if (!selectedId) return;
@@ -331,7 +576,7 @@ function App() {
       `/instances/${selectedId}/commands`,
       command,
     );
-    for (let attempt = 0; attempt < 30; attempt++) {
+    for (let attempt = 0; attempt < 60; attempt++) {
       const receipt = await api<{ type: string; reason?: string }>(
         `/instances/${selectedId}/receipts?commandId=${result.commandId}`,
       );
@@ -341,8 +586,6 @@ function App() {
         );
       if (receipt.type === "accepted") {
         setDetail(await api<InstanceDetail>(`/instances/${selectedId}`));
-        setReturning(false);
-        setFields(emptyFields);
         return;
       }
       await new Promise((resolve) => window.setTimeout(resolve, 250));
@@ -351,52 +594,46 @@ function App() {
       "受付に時間がかかっています。履歴を確認してから再操作してください。",
     );
   }
-  async function submit(event: React.FormEvent) {
-    event.preventDefault();
-    const input = checkedInput();
-    if (!input) return;
+  async function perform(action: () => Promise<void>) {
     setBusy(true);
     setError("");
     try {
-      if (!selectedId) {
-        const result = await api<{ id: string }>("/instances", {
-          workflowName: "seal-request",
-          input,
-          failFirstEffect: failFirst,
-        });
-        select(result.id);
-      } else {
-        await send({
-          type: "complete",
-          commandId: crypto.randomUUID(),
-          expectedVisitId: current?.id,
-          stepId: editableStep,
-          input,
-        });
-      }
+      await action();
     } catch (err) {
       setError(err instanceof Error ? err.message : "処理に失敗しました");
     } finally {
       setBusy(false);
     }
   }
-  async function returnStep(event: React.FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      await send({
+  async function submit(input: Record<string, Json>, failFirstEffect: boolean) {
+    await perform(async () => {
+      if (!selectedId) {
+        const result = await api<{ id: string }>("/instances", {
+          workflowName: definition.name,
+          input,
+          failFirstEffect,
+        });
+        select(definition.name, result.id);
+      } else
+        await send({
+          type: "complete",
+          commandId: crypto.randomUUID(),
+          expectedVisitId: current?.visit.id,
+          stepId: current?.stepId,
+          input,
+        });
+    });
+  }
+  async function returnStep(target: string, reason: string) {
+    await perform(() =>
+      send({
         type: "return",
+        target,
+        reason,
         commandId: crypto.randomUUID(),
-        expectedVisitId: current?.id,
-        target: returnTarget,
-        reason: returnReason,
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "差戻しに失敗しました");
-    } finally {
-      setBusy(false);
-    }
+        expectedVisitId: current?.visit.id,
+      }),
+    );
   }
 
   return (
@@ -428,50 +665,57 @@ function App() {
           </div>
           <div className="sidebar-separator" />
           <div className="section-label">ワークフロー</div>
-          <div className="workflow-nav">
-            <Icon name="file" size={18} />
-            <strong>捺印申請</strong>
-            <span>3</span>
-          </div>
+          {workflows.map((item) => (
+            <button
+              type="button"
+              key={item.name}
+              className={`workflow-nav ${definition.name === item.name ? "selected" : ""}`}
+              onClick={() => select(item.name)}
+              disabled={busy}
+            >
+              <Icon name="file" size={18} />
+              <strong>{item.title}</strong>
+              <span>{item.order.length}</span>
+            </button>
+          ))}
           <div className="runs-heading">
             <span className="section-label">申請一覧</span>
-            <span>{instances.length}</span>
+            <span>{visibleInstances.length}</span>
           </div>
           <button
             type="button"
             className={`new-request ${!selectedId ? "selected" : ""}`}
-            onClick={() => select(null)}
+            onClick={() => select(definition.name)}
+            disabled={busy}
           >
             <Icon name="plus" size={16} />
             新しい申請
           </button>
           <div className="run-list">
-            {instances.length === 0 && (
+            {visibleInstances.length === 0 && (
               <p className="no-runs">
                 開始した申請が
                 <br />
                 ここに表示されます。
               </p>
             )}
-            {instances.map((instance) => {
-              const s = statusOf(instance.state);
-              const first = instance.state.visits.find(
-                (visit) => visit.stepId === "request",
-              );
+            {visibleInstances.map((item) => {
+              const s = statusOf(definition, item.state);
               return (
                 <button
                   type="button"
-                  className={`run-item ${selectedId === instance.id ? "selected" : ""}`}
-                  key={instance.id}
-                  onClick={() => select(instance.id)}
+                  className={`run-item ${selectedId === item.id ? "selected" : ""}`}
+                  key={item.id}
+                  onClick={() => select(item.state.workflowName, item.id)}
+                  disabled={busy}
                 >
                   <span className="run-title">
-                    {valueAt(first?.input, "destination")}
+                    {definition.title} #{item.id.slice(0, 6)}
                   </span>
                   <span className="run-meta">
                     <span className={`tiny-dot ${s.className}`} />
                     {s.text}
-                    <time>{date(instance.createdAt).slice(0, 11)}</time>
+                    <time>{date(item.createdAt).slice(0, 11)}</time>
                   </span>
                 </button>
               );
@@ -486,17 +730,18 @@ function App() {
         </aside>
         <main>
           <div className="breadcrumb">
-            プレイグラウンド<span>/</span>捺印申請
+            プレイグラウンド<span>/</span>
+            {definition.title}
           </div>
           <div className="page-heading">
             <div>
-              <div className="eyebrow">SEAL REQUEST</div>
-              <h1>捺印申請</h1>
-              <p>申請から承認、完了報告までの流れを実際に試せます。</p>
+              <div className="eyebrow">WORKFLOW PLAYGROUND</div>
+              <h1>{definition.title}</h1>
+              <p>{definition.description}</p>
             </div>
             <span className="definition-badge">
               <span />
-              seal-request
+              {definition.name}
             </span>
           </div>
           {error && (
@@ -511,8 +756,13 @@ function App() {
               </button>
             </div>
           )}
-          <div className="stepper">
-            {steps.map((id, index) => (
+          <div
+            className="stepper"
+            style={{
+              gridTemplateColumns: `repeat(${definition.order.length}, minmax(0, 1fr))`,
+            }}
+          >
+            {definition.order.map((id, index) => (
               <div
                 key={id}
                 className={`step ${isComplete || index < activeIndex ? "done" : index === activeIndex ? "current" : ""}`}
@@ -521,14 +771,16 @@ function App() {
                   {isComplete || index < activeIndex ? (
                     <Icon name="check" size={17} />
                   ) : (
-                    `0${index + 1}`
+                    String(index + 1).padStart(2, "0")
                   )}
                 </span>
                 <div>
-                  <strong>{stepInfo[id].label}</strong>
-                  <span>{stepInfo[id].description}</span>
+                  <strong>{definition.steps[id]?.title || id}</strong>
+                  <span>{definition.steps[id]?.description}</span>
                 </div>
-                {index < 2 && <div className="step-line" />}
+                {index < definition.order.length - 1 && (
+                  <div className="step-line" />
+                )}
               </div>
             ))}
           </div>
@@ -552,30 +804,30 @@ function App() {
                   <span className="spinner" />
                   申請を読み込んでいます
                 </div>
-              ) : isComplete ? (
+              ) : view.status === "completed" ? (
                 <div className="completed-view">
                   <div className="success-icon">
                     <Icon name="check" size={32} />
                   </div>
-                  <h2>すべてのステップが完了しました</h2>
+                  <h2>{definition.title}が完了しました</h2>
                   <p>
-                    捺印済み書類の登録が完了しました。
+                    各ステップの入力と差戻しの経緯は、
                     <br />
-                    各ステップの入力と差戻しの経緯は、履歴から確認できます。
+                    履歴から確認できます。
                   </p>
                   <button
                     className="primary"
                     type="button"
-                    onClick={() => select(null)}
+                    onClick={() => select(definition.name)}
                   >
                     新しい申請を作成
                     <Icon name="plus" size={17} />
                   </button>
                 </div>
-              ) : isProcessing ? (
+              ) : view.status === "awaiting_effect" ? (
                 <div className="processing-view">
                   <span className="large-spinner" />
-                  <h2>{stepLabel(currentStep)}の処理を実行しています</h2>
+                  <h2>{view.current.title}の処理を実行しています</h2>
                   <p>
                     入力は受理済みです。副作用の実行が成功すると、
                     <br />
@@ -583,205 +835,22 @@ function App() {
                   </p>
                   <span className="processing-detail">
                     <Icon name="code" size={15} />
-                    step.do("{current?.effect?.id}")
+                    step.do("{view.pendingEffects[0].id}")
                   </span>
                   <p className="muted-small">
                     失敗した処理は同じ ID で自動再試行されます。
                   </p>
                 </div>
               ) : (
-                <>
-                  <div className="form-heading">
-                    <div className="form-icon">
-                      <Icon
-                        name={editableStep === "approval" ? "check" : "file"}
-                        size={22}
-                      />
-                    </div>
-                    <div>
-                      <h2>
-                        {!selectedId
-                          ? "新しい捺印申請"
-                          : editableStep === "request"
-                            ? "申請内容を修正"
-                            : editableStep === "approval"
-                              ? "申請を承認"
-                              : "完了報告"}
-                      </h2>
-                      <p>
-                        {editableStep === "approval"
-                          ? "申請内容を確認し、承認または差戻しを行ってください。"
-                          : "必要な情報を入力して、次のステップに進んでください。"}
-                      </p>
-                    </div>
-                  </div>
-                  {latestRequest && editableStep !== "request" && (
-                    <div className="request-summary">
-                      <div className="summary-label">申請内容</div>
-                      <dl>
-                        <div>
-                          <dt>申請書類</dt>
-                          <dd>{valueAt(latestRequest.input, "documentKey")}</dd>
-                        </div>
-                        <div>
-                          <dt>提出先</dt>
-                          <dd>{valueAt(latestRequest.input, "destination")}</dd>
-                        </div>
-                      </dl>
-                    </div>
-                  )}
-                  <form onSubmit={(event) => void submit(event)} noValidate>
-                    {fieldsByStep[editableStep].map((field) => (
-                      <div className="field" key={field.key}>
-                        <label htmlFor={field.key}>
-                          {field.label}
-                          <span className="required">必須</span>
-                        </label>
-                        <input
-                          id={field.key}
-                          value={fields[field.key] ?? ""}
-                          onChange={(event) =>
-                            setFields({
-                              ...fields,
-                              [field.key]: event.target.value,
-                            })
-                          }
-                          placeholder={field.placeholder}
-                          aria-invalid={!!errors[field.key]}
-                          aria-describedby={`${field.key}-hint`}
-                          disabled={busy}
-                        />
-                        <p
-                          id={`${field.key}-hint`}
-                          className={
-                            errors[field.key] ? "field-error" : "field-hint"
-                          }
-                        >
-                          {errors[field.key] ?? field.hint}
-                        </p>
-                      </div>
-                    ))}
-                    {!selectedId && (
-                      <>
-                        <button
-                          type="button"
-                          className="sample-button"
-                          onClick={() => {
-                            setFields({
-                              documentKey: "documents/業務委託契約書.pdf",
-                              destination: "株式会社サンプル",
-                              scannedDocumentKey: "",
-                            });
-                            setErrors({});
-                          }}
-                        >
-                          サンプルデータを入力
-                          <Icon name="arrow" size={14} />
-                        </button>
-                        <label className="checkbox-row">
-                          <input
-                            type="checkbox"
-                            checked={failFirst}
-                            onChange={(event) =>
-                              setFailFirst(event.target.checked)
-                            }
-                          />
-                          <span>
-                            初回の副作用を一度だけ失敗させる
-                            <small>Workflows の自動再試行を確認できます</small>
-                          </span>
-                        </label>
-                      </>
-                    )}
-                    <div className="form-actions">
-                      {selectedId && activeIndex > 0 ? (
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={busy}
-                          onClick={() => {
-                            setReturning(!returning);
-                            setReturnTarget("request");
-                          }}
-                        >
-                          <Icon name="return" size={16} />
-                          差戻し
-                        </button>
-                      ) : (
-                        <span className="save-note">
-                          <span className="live-dot" />
-                          入力内容はスキーマで検証されます
-                        </span>
-                      )}
-                      <button type="submit" className="primary" disabled={busy}>
-                        {busy ? <span className="spinner" /> : null}
-                        {!selectedId
-                          ? "ワークフローを開始"
-                          : editableStep === "approval"
-                            ? "承認して次へ"
-                            : editableStep === "completion"
-                              ? "完了報告を提出"
-                              : "再申請する"}
-                        <Icon name="arrow" size={17} />
-                      </button>
-                    </div>
-                  </form>
-                  {returning && (
-                    <form
-                      className="return-form"
-                      onSubmit={(event) => void returnStep(event)}
-                    >
-                      <h3>過去のステップへ差戻し</h3>
-                      <div className="field">
-                        <label htmlFor="return-target">差戻し先</label>
-                        <select
-                          id="return-target"
-                          value={returnTarget}
-                          onChange={(event) =>
-                            setReturnTarget(event.target.value)
-                          }
-                        >
-                          {steps.slice(0, activeIndex).map((id) => (
-                            <option key={id} value={id}>
-                              {stepInfo[id].label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="field">
-                        <label htmlFor="return-reason">
-                          理由<span className="optional">任意</span>
-                        </label>
-                        <textarea
-                          id="return-reason"
-                          value={returnReason}
-                          onChange={(event) =>
-                            setReturnReason(event.target.value)
-                          }
-                          placeholder="修正してほしい内容を入力してください"
-                          rows={3}
-                        />
-                      </div>
-                      <div className="return-actions">
-                        <button
-                          type="button"
-                          className="text-button"
-                          onClick={() => setReturning(false)}
-                        >
-                          キャンセル
-                        </button>
-                        <button
-                          type="submit"
-                          className="return-submit"
-                          disabled={busy}
-                        >
-                          差し戻す
-                          <Icon name="return" size={15} />
-                        </button>
-                      </div>
-                    </form>
-                  )}
-                </>
+                <WorkflowForm
+                  key={`${definition.name}:${current?.visit.id}:${selectedId}`}
+                  definition={definition}
+                  view={view}
+                  isNew={!selectedId}
+                  busy={busy}
+                  onSubmit={submit}
+                  onReturn={returnStep}
+                />
               )}
               {selectedId && (
                 <div className="instance-footer">
@@ -842,7 +911,7 @@ function App() {
                     <span>ACTIVITY LOG</span>
                     <span>日時は端末のタイムゾーンで表示</span>
                   </div>
-                  <Timeline state={detail.state} />
+                  <Timeline definition={definition} state={detail.state} />
                 </>
               ) : tab === "effects" ? (
                 <div className="effects-list">
@@ -857,7 +926,11 @@ function App() {
                         <Icon name="check" size={16} />
                       </span>
                       <div>
-                        <strong>{stepLabel(effect.stepId)}の副作用</strong>
+                        <strong>
+                          {definition.steps[effect.stepId]?.title ||
+                            effect.stepId}
+                          の副作用
+                        </strong>
                         <code>{effect.effectId}</code>
                         <time>{date(effect.occurredAt)}</time>
                         <pre>{JSON.stringify(effect.input, null, 2)}</pre>
@@ -934,7 +1007,7 @@ function App() {
           <footer className="page-footer">
             <span>woflw playground</span>
             <span>
-              書類はキーのみを扱います。ファイルのアップロード・実際の捺印処理は行いません。
+              副作用はデモ用の実行記録です。外部への支払・ファイル保存は行いません。
             </span>
           </footer>
         </main>

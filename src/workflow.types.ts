@@ -1,7 +1,18 @@
 import * as v from "valibot";
 import { sealRequest } from "../examples/seal-request.ts";
-import type { StepId } from "./workflow.ts";
-import { executeEffect, workflow } from "./workflow.ts";
+import type {
+  AwaitingInputVisit,
+  Effect,
+  HistoryEntry,
+  Inspection,
+  Json,
+  StepId,
+  TransitionResult,
+  Visit,
+  VisitReference,
+  WorkflowState,
+} from "./workflow.ts";
+import { executeEffect, getHistory, workflow } from "./workflow.ts";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -27,33 +38,33 @@ sealRequest.complete("request", { scannedDocumentKey: "scan" }, metadata);
 // @ts-expect-error wrong value type
 sealRequest.complete("completion", { scannedDocumentKey: 1 }, metadata);
 
-const transformed = workflow<{ save: (value: number) => void }>()(
-  ({ step }) => ({
-    name: "typed",
-    steps: {
-      transformed: step(
-        v.pipe(
-          v.string(),
-          v.transform((value) => value.length),
-        ),
-        ({ input, context }) => {
-          type Output = Expect<Equal<typeof input, number>>;
-          const output: Output = true;
-          context.save(input);
-          // @ts-expect-error schema output is a number
-          input.toUpperCase();
-          // @ts-expect-error context is checked
-          context.missing();
-          void output;
-        },
+const transformed = workflow(({ step }) => ({
+  name: "typed",
+  steps: {
+    transformed: step(
+      v.pipe(
+        v.string(),
+        v.transform((value) => value.length),
       ),
-    },
-  }),
-);
+      { effect: true },
+    ),
+  },
+})).withHandlers<{ save: (value: number) => void }>({
+  transformed: ({ input, context }) => {
+    type Output = Expect<Equal<typeof input, number>>;
+    const output: Output = true;
+    context.save(input);
+    // @ts-expect-error schema output is a number
+    input.toUpperCase();
+    // @ts-expect-error context is checked
+    context.missing();
+    void output;
+  },
+});
 transformed.complete("transformed", "raw string", metadata);
 // @ts-expect-error command accepts schema INPUT, not transformed output
 transformed.complete("transformed", 42, metadata);
-workflow()(({ step }) => ({
+workflow(({ step }) => ({
   name: "async",
   steps: {
     // @ts-expect-error async schemas are excluded from the synchronous engine
@@ -79,7 +90,7 @@ const variableStep: "request" | "completion" = Math.random()
 // @ts-expect-error a union step ID cannot prove correspondence with this input
 sealRequest.complete(variableStep, { scannedDocumentKey: "scan" }, metadata);
 
-workflow()(({ step }) => ({
+workflow(({ step }) => ({
   name: "inference",
   steps: {
     completion: step(
@@ -104,3 +115,189 @@ const withoutTimestamp = {
 sealRequest.complete("approval", {}, withoutTimestamp);
 // @ts-expect-error timestamps are serialized strings, not Date objects
 sealRequest.complete("approval", {}, { ...metadata, occurredAt: new Date() });
+
+const shared = workflow(({ step }) => ({
+  name: "shared",
+  steps: {
+    amount: step(
+      v.object({
+        value: v.pipe(
+          v.string(),
+          v.transform((value) => Number(value)),
+        ),
+      }),
+      {
+        effect: true,
+        form: { value: { label: "金額", example: "100" } },
+      },
+    ),
+    review: step(v.object({})),
+  },
+}));
+shared.withHandlers<{ save: (value: number) => void }>({
+  amount: ({ input, context }) => {
+    type Output = Expect<Equal<typeof input, { value: number }>>;
+    const checked: Output = true;
+    context.save(input.value);
+    // @ts-expect-error transformed handler input is a number
+    context.save(input.value.toUpperCase());
+    void checked;
+  },
+});
+// @ts-expect-error all declared effects must have handlers
+shared.withHandlers<undefined>({});
+shared.withHandlers<undefined>({
+  amount: () => {},
+  // @ts-expect-error non-effect steps cannot register a handler
+  review: () => {},
+});
+shared.return("amount", metadata, "修正");
+// @ts-expect-error return targets are inferred from the definition
+shared.return("missing", metadata);
+const invalidForm = { form: { missing: { label: "存在しない項目" } } };
+workflow(({ step }) => ({
+  name: "invalid-form",
+  steps: {
+    // @ts-expect-error form keys must exist in the schema input
+    only: step(v.object({ name: v.string() }), invalidForm),
+  },
+}));
+const bound = shared.withHandlers<undefined>({ amount: () => {} });
+bound.complete("amount", { value: "100" }, metadata);
+// @ts-expect-error binding preserves schema INPUT types
+bound.complete("amount", { value: 100 }, metadata);
+// @ts-expect-error binding preserves step IDs
+bound.complete("missing", {}, metadata);
+
+// These functions are compiled, not executed. They verify correlated union members.
+export function historyNarrowing(state: import("./workflow.ts").WorkflowState) {
+  for (const event of getHistory(shared, state)) {
+    switch (event.type) {
+      case "complete": {
+        const input: Json = event.input;
+        // @ts-expect-error accepted input is guaranteed, never undefined
+        const missing: undefined = event.input;
+        void [input, missing];
+        break;
+      }
+      case "return": {
+        const target: VisitReference = event.to;
+        const input: undefined = event.input;
+        // @ts-expect-error a return always has a destination
+        const missing: null = event.to;
+        void [target, input, missing];
+        break;
+      }
+      case "effect_succeeded": {
+        const target: VisitReference | null = event.to;
+        const input: undefined = event.input;
+        void [target, input];
+        break;
+      }
+      default: {
+        const exhaustive: never = event;
+        void exhaustive;
+      }
+    }
+  }
+}
+export function inspectionNarrowing(view: Inspection) {
+  switch (view.status) {
+    case "awaiting_input": {
+      const inputAllowed: true = view.availableActions.complete;
+      const visit: AwaitingInputVisit = view.current.visit;
+      const effects: readonly [] = view.pendingEffects;
+      void [inputAllowed, visit, effects];
+      break;
+    }
+    case "awaiting_effect": {
+      const effect: Effect = view.pendingEffects[0];
+      const visitEffect: Effect = view.current.visit.effect;
+      const input: Json = view.current.visit.input;
+      const inputAllowed: false = view.availableActions.complete;
+      const returns: readonly [] = view.availableActions.returnTo;
+      void [effect, visitEffect, input, inputAllowed, returns];
+      break;
+    }
+    case "completed": {
+      const current: null = view.current;
+      const effects: readonly [] = view.pendingEffects;
+      void [current, effects];
+      break;
+    }
+    default: {
+      const exhaustive: never = view;
+      void exhaustive;
+    }
+  }
+}
+export function stateNarrowing(
+  state: WorkflowState,
+  visit: Visit,
+  result: TransitionResult,
+) {
+  if (state.status === "running") {
+    const id: string = state.currentVisitId;
+    void id;
+  } else {
+    const id: null = state.currentVisitId;
+    void id;
+  }
+  if (visit.status === "awaiting_effect") {
+    const effect: Effect = visit.effect;
+    const input: Json = visit.input;
+    void [effect, input];
+  }
+  if (visit.status === "completed") {
+    const input: Json = visit.input;
+    void input;
+  }
+  if (result.type === "rejected" && result.reason === "invalid_input") {
+    const issues: readonly string[] = result.issues;
+    void issues;
+  }
+}
+// @ts-expect-error pending effects require both accepted input and a plan
+const incompleteEffect: Visit = {
+  id: "v",
+  stepId: "s",
+  status: "awaiting_effect",
+};
+// @ts-expect-error an input-waiting visit cannot contain submitted input
+const prematureInput: Visit = {
+  id: "v",
+  stepId: "s",
+  status: "awaiting_input",
+  input: {},
+};
+// @ts-expect-error completed state cannot have a current visit
+const invalidCompleted: WorkflowState = {
+  workflowName: "w",
+  status: "completed",
+  currentVisitId: "v",
+  visits: [],
+  history: [],
+};
+// @ts-expect-error return history must identify a destination
+const invalidReturn: HistoryEntry = {
+  ...metadata,
+  type: "return",
+  nextVisitId: null,
+};
+// @ts-expect-error validation rejection requires issues
+const invalidRejection: TransitionResult = {
+  type: "rejected",
+  state: invalidCompleted,
+  reason: "invalid_input",
+};
+// @ts-expect-error workflow now takes its helpers callback directly
+workflow();
+void [
+  incompleteEffect,
+  prematureInput,
+  invalidCompleted,
+  invalidReturn,
+  invalidRejection,
+];
+// @ts-expect-error handlers are now passed directly, not to a returned function
+shared.withHandlers<undefined>();

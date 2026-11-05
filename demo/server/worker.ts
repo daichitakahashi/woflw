@@ -1,13 +1,13 @@
 import * as v from "valibot";
-import { initialState, transition } from "../../src/workflow.ts";
+import { start, transition } from "../../src/workflow.ts";
 import type { StartPayload } from "../shared/types.ts";
-import { sealRequest } from "./definition.ts";
+import { getDefinition } from "./definition.ts";
 import { listInstances, readEffects, readInstance } from "./store.ts";
 
 export { SealRequestWorkflow } from "./workflow.ts";
 
 const startSchema = v.object({
-  workflowName: v.literal("seal-request"),
+  workflowName: v.string(),
   input: v.unknown(),
   failFirstEffect: v.optional(v.boolean(), false),
 });
@@ -42,13 +42,11 @@ export default {
         if (!parsed.success)
           return json({ error: "開始リクエストが不正です" }, 400);
         const occurredAt = new Date().toISOString();
-        const state = initialState(sealRequest);
-        const result = transition(sealRequest, state, {
-          type: "complete",
-          stepId: "request",
-          input: parsed.output.input,
+        const definition = getDefinition(parsed.output.workflowName);
+        if (!definition)
+          return json({ error: "ワークフローが見つかりません" }, 400);
+        const result = start(definition, parsed.output.input, {
           commandId: crypto.randomUUID(),
-          expectedVisitId: state.currentVisitId,
           occurredAt,
         });
         if (result.type === "rejected")
@@ -119,7 +117,10 @@ export default {
           ...parsed.output,
           occurredAt: new Date().toISOString(),
         };
-        const result = transition(sealRequest, instance.state, command);
+        const definition = getDefinition(instance.state.workflowName);
+        if (!definition)
+          return json({ error: "ワークフローが見つかりません" }, 400);
+        const result = transition(definition, instance.state, command);
         if (result.type === "rejected")
           return json(
             {

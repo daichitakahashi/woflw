@@ -115,7 +115,7 @@ test("invalid input is rejected without mutation and its command ID remains usab
 });
 
 test("a final step without a handler completes immediately", () => {
-  const simple = workflow()(({ step }) => ({
+  const simple = workflow(({ step }) => ({
     name: "single",
     steps: { only: step(v.string()) },
   }));
@@ -314,7 +314,7 @@ test("effect success completes final step; duplicate or stale notifications cann
 });
 
 test("effect success in a middle step advances once and an old success cannot acknowledge a new visit", () => {
-  const middle = workflow()(({ step }) => ({
+  const middle = workflow(({ step }) => ({
     name: "middle",
     steps: { a: step(v.object({}), () => {}), b: step(v.object({})) },
   }));
@@ -388,7 +388,7 @@ test("pending state round trips through JSON and can execute and acknowledge its
 });
 
 test("schema output transformations are stored and passed to handlers exactly once", async () => {
-  const transformed = workflow<{ saved: number[] }>()(({ step }) => ({
+  const transformed = workflow(({ step }) => ({
     name: "transform",
     steps: {
       a: step(
@@ -396,12 +396,14 @@ test("schema output transformations are stored and passed to handlers exactly on
           v.string(),
           v.transform((input) => input.length),
         ),
-        ({ input, context }) => {
-          context.saved.push(input);
-        },
+        { effect: true },
       ),
     },
-  }));
+  })).withHandlers<{ saved: number[] }>({
+    a: ({ input, context }) => {
+      context.saved.push(input);
+    },
+  });
   const state = initialState(transformed);
   const result = accepted(
     transition(
@@ -419,7 +421,7 @@ test("schema output transformations are stored and passed to handlers exactly on
 });
 
 test("non-JSON output is rejected, including circular, sparse and non-finite values", () => {
-  const loose = workflow()(({ step }) => ({
+  const loose = workflow(({ step }) => ({
     name: "json",
     steps: { a: step(v.unknown()) },
   }));
@@ -451,7 +453,7 @@ test("non-JSON output is rejected, including circular, sparse and non-finite val
 
 test("engine is deterministic, does not execute handlers, and does not mutate state or caller input", () => {
   let executions = 0;
-  const simple = workflow()(({ step }) => ({
+  const simple = workflow(({ step }) => ({
     name: "pure",
     steps: {
       a: step(v.object({ values: v.array(v.string()) }), () => {
@@ -528,13 +530,13 @@ test("workflow mismatch is rejected; empty definitions are rejected", () => {
     state,
   );
   assert.throws(
-    () => workflow()(() => ({ name: "empty", steps: {} })),
+    () => workflow(() => ({ name: "empty", steps: {} })),
     /at least one/,
   );
 });
 
 test("handler mutations cannot change persisted input or the next retry's input", async () => {
-  const definition = workflow()(({ step }) => ({
+  const definition = workflow(({ step }) => ({
     name: "handler-copy",
     steps: {
       a: step(v.object({ keys: v.array(v.string()) }), ({ input }) => {

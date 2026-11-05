@@ -1,7 +1,11 @@
-import type { Command, Effect, WorkflowState } from "../../src/workflow.ts";
-import { effectSucceeded, transition } from "../../src/workflow.ts";
+import type {
+  Command,
+  Effect,
+  RuntimeDefinition,
+  WorkflowState,
+} from "../../src/workflow.ts";
+import { effectSucceeded, inspect, transition } from "../../src/workflow.ts";
 import type { CommandResult, StartPayload } from "../shared/types.ts";
-import { sealRequest } from "./definition.ts";
 
 // Narrow adapter boundary keeps Cloudflare imports out of the DSL and allows replay tests.
 export type Runtime = {
@@ -17,21 +21,24 @@ export type Runtime = {
   now: () => string;
 };
 
-export async function runWorkflow(payload: StartPayload, runtime: Runtime) {
+export async function runWorkflow<C>(
+  definition: RuntimeDefinition<C>,
+  payload: StartPayload,
+  runtime: Runtime,
+) {
   let state = payload.initialState;
   let sequence = 0;
   while (state.status !== "completed") {
-    const visit = state.visits.at(-1);
-    if (!visit || visit.id !== state.currentVisitId)
-      throw new Error("Invalid current visit");
-    if (visit.status === "awaiting_effect") {
-      const effect = visit.effect;
-      if (!effect) throw new Error("Missing effect");
+    const view = inspect(definition, state);
+    if (view.status === "completed") return state;
+    const visit = view.current.visit;
+    if (view.status === "awaiting_effect") {
+      const effect = view.pendingEffects[0];
       const occurredAt = await runtime.doEffect(effect.id, async () => {
         await runtime.execute(effect);
         return runtime.now();
       });
-      const result = effectSucceeded(sealRequest, state, {
+      const result = effectSucceeded(definition, state, {
         type: "effect_succeeded",
         commandId: `runtime:${effect.id}`,
         expectedVisitId: effect.visitId,
@@ -53,7 +60,7 @@ export async function runWorkflow(payload: StartPayload, runtime: Runtime) {
       const command = await runtime.waitForCommand(
         `command:${sequence++}:${visit.id}`,
       );
-      const result = transition(sealRequest, state, command);
+      const result = transition(definition, state, command);
       const next = result.state;
       state = await runtime.doState(`command-result:${sequence}`, async () => {
         if (result.type === "accepted") await runtime.publish(next);

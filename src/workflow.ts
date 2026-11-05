@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import type { RuntimeDefinition } from "./definition.ts";
 
 export type Json =
   | null
@@ -7,19 +8,25 @@ export type Json =
   | string
   | Json[]
   | { [key: string]: Json };
-type Schema = v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>;
-export type Step<S extends Schema, C> = {
-  readonly input: S;
-  readonly hasEffect: boolean;
-  readonly execute: (input: unknown, context: C) => Promise<void>;
-};
-type Steps<C> = Record<string, Step<Schema, C>>;
-export type StepId<D extends { steps: object }> = Extract<
-  keyof D["steps"],
-  string
->;
 
-type Metadata = {
+export type {
+  Definition,
+  Field,
+  RuntimeDefinition,
+  Step,
+  StepId,
+  WorkflowDescription,
+} from "./definition.ts";
+export { workflow } from "./definition.ts";
+export type {
+  HistoryEvent,
+  Inspection,
+  StepReference,
+  VisitReference,
+} from "./inspect.ts";
+export { getHistory, inspect } from "./inspect.ts";
+
+export type Metadata = {
   readonly commandId: string;
   readonly expectedVisitId: string;
   /** Supplied by the runtime; UTC ISO 8601 with millisecond precision. */
@@ -49,29 +56,60 @@ export type Effect = {
   readonly handler: "onComplete";
   readonly input: Json;
 };
-export type Visit = {
-  readonly id: string;
-  readonly stepId: string;
-  readonly status:
-    | "awaiting_input"
-    | "awaiting_effect"
-    | "completed"
-    | "returned";
-  readonly input?: Json;
+type VisitIdentity = { readonly id: string; readonly stepId: string };
+export type AwaitingInputVisit = VisitIdentity & {
+  readonly status: "awaiting_input";
+  readonly input?: never;
+  readonly effect?: never;
+};
+export type AwaitingEffectVisit = VisitIdentity & {
+  readonly status: "awaiting_effect";
+  readonly input: Json;
+  readonly effect: Effect;
+};
+export type CompletedVisit = VisitIdentity & {
+  readonly status: "completed";
+  readonly input: Json;
   readonly effect?: Effect;
 };
-export type HistoryEntry = Metadata & {
-  readonly type: "complete" | "return" | "effect_succeeded";
-  readonly nextVisitId: string | null;
-  readonly reason?: string;
+export type ReturnedVisit = VisitIdentity & {
+  readonly status: "returned";
+  readonly input?: never;
+  readonly effect?: never;
 };
-export type WorkflowState = {
+export type Visit =
+  | AwaitingInputVisit
+  | AwaitingEffectVisit
+  | CompletedVisit
+  | ReturnedVisit;
+export type HistoryEntry = Metadata &
+  (
+    | {
+        readonly type: "complete";
+        readonly nextVisitId: string | null;
+        readonly reason?: never;
+      }
+    | {
+        readonly type: "return";
+        readonly nextVisitId: string;
+        readonly reason?: string;
+      }
+    | {
+        readonly type: "effect_succeeded";
+        readonly nextVisitId: string | null;
+        readonly reason?: never;
+      }
+  );
+type StateData = {
   readonly workflowName: string;
-  readonly status: "running" | "completed";
-  readonly currentVisitId: string | null;
   readonly visits: readonly Visit[];
   readonly history: readonly HistoryEntry[];
 };
+export type WorkflowState = StateData &
+  (
+    | { readonly status: "running"; readonly currentVisitId: string }
+    | { readonly status: "completed"; readonly currentVisitId: null }
+  );
 export type RejectionReason =
   | "invalid_command"
   | "wrong_workflow"
@@ -86,83 +124,27 @@ export type RejectionReason =
   | "not_past_step"
   | "no_pending_effect"
   | "wrong_effect";
+export type RejectedTransition = {
+  readonly type: "rejected";
+  readonly state: WorkflowState;
+} & (
+  | { readonly reason: "invalid_input"; readonly issues: readonly string[] }
+  | {
+      readonly reason: Exclude<RejectionReason, "invalid_input">;
+      readonly issues?: never;
+    }
+);
 export type TransitionResult =
   | {
       readonly type: "accepted";
       readonly state: WorkflowState;
       readonly effects: readonly Effect[];
     }
-  | {
-      readonly type: "rejected";
-      readonly state: WorkflowState;
-      readonly reason: RejectionReason;
-      readonly issues?: readonly string[];
-    };
-
-export type Definition<C, S extends Steps<C> = Steps<C>> = {
-  readonly name: string;
-  readonly steps: S;
-  readonly order: readonly Extract<keyof S, string>[];
-  readonly complete: (
-    ...args: {
-      [K in Extract<keyof S, string>]: [
-        stepId: K,
-        input: v.InferInput<S[K]["input"]>,
-        metadata: Metadata,
-      ];
-    }[Extract<keyof S, string>]
-  ) => Command;
-};
-
-type RuntimeDefinition<C> = Pick<Definition<C>, "name" | "steps" | "order">;
-
-/** Context is declared once; each step infers its own schema's output. */
-export function workflow<C = undefined>() {
-  function step<S extends Schema>(
-    input: S,
-    onComplete?: (args: {
-      input: v.InferOutput<S>;
-      context: C;
-    }) => void | Promise<void>,
-  ): Step<S, C> {
-    return Object.freeze({
-      input,
-      hasEffect: onComplete !== undefined,
-      async execute(value: unknown, context: C) {
-        // The engine persists validated schema OUTPUT, so do not parse/transform it twice.
-        if (onComplete)
-          await onComplete({ input: value as v.InferOutput<S>, context });
-      },
-    });
-  }
-  return <const S extends Steps<C>>(
-    build: (helpers: { step: typeof step }) => { name: string; steps: S },
-  ): Definition<C, S> => {
-    const config = build({ step });
-    // Object.keys preserves JavaScript's property order, including integer keys.
-    const order = Object.keys(config.steps) as Extract<keyof S, string>[];
-    if (!config.name || order.length === 0 || order.some((id) => !id)) {
-      throw new Error(
-        "A workflow needs a name and at least one non-empty step ID",
-      );
-    }
-    return Object.freeze({
-      name: config.name,
-      steps: Object.freeze({ ...config.steps }),
-      order: Object.freeze(order),
-      complete: (...[stepId, input, metadata]) => ({
-        ...metadata,
-        type: "complete",
-        stepId,
-        input,
-      }),
-    });
-  };
-}
+  | RejectedTransition;
 
 export function initialState<C>(
   definition: RuntimeDefinition<C>,
-): WorkflowState {
+): Extract<WorkflowState, { status: "running" }> {
   const first = definition.order[0];
   if (first === undefined) throw new Error("Workflow has no steps");
   const visit: Visit = {
@@ -177,6 +159,22 @@ export function initialState<C>(
     visits: [visit],
     history: [],
   };
+}
+
+/** Runtime boundary for accepting the first input before creating an instance. */
+export function start<C>(
+  definition: RuntimeDefinition<C>,
+  input: unknown,
+  metadata: Omit<Metadata, "expectedVisitId">,
+): TransitionResult {
+  const state = initialState(definition);
+  return transition(definition, state, {
+    ...metadata,
+    type: "complete",
+    stepId: definition.order[0],
+    input,
+    expectedVisitId: state.currentVisitId,
+  });
 }
 
 const id = v.pipe(v.string(), v.minLength(1));
@@ -252,19 +250,30 @@ function jsonSnapshot(value: unknown, ancestors = new Set<object>()): Json {
 
 function reject(
   state: WorkflowState,
+  reason: "invalid_input",
+  issues: readonly string[],
+): RejectedTransition;
+function reject(
+  state: WorkflowState,
+  reason: Exclude<RejectionReason, "invalid_input">,
+): RejectedTransition;
+function reject(
+  state: WorkflowState,
   reason: RejectionReason,
   issues?: readonly string[],
-): TransitionResult {
-  return issues
-    ? { type: "rejected", state, reason, issues }
-    : { type: "rejected", state, reason };
+): RejectedTransition {
+  if (reason === "invalid_input") {
+    if (!issues) throw new Error("Validation rejection requires issues");
+    return { type: "rejected", state, reason, issues };
+  }
+  return { type: "rejected", state, reason };
 }
 
 function preflight<C>(
   definition: RuntimeDefinition<C>,
   state: WorkflowState,
   command: Metadata,
-): RejectionReason | undefined {
+): Exclude<RejectionReason, "invalid_input"> | undefined {
   if (state.workflowName !== definition.name) return "wrong_workflow";
   // IDs are consumed only by accepted commands, across both command channels.
   if (state.history.some((event) => event.commandId === command.commandId))
@@ -295,29 +304,36 @@ function accept<C>(
   if (next) visits.push(next);
   const currentVisitId =
     destination === undefined ? current.id : (next?.id ?? null);
-  const event: HistoryEntry = {
+  const metadata = {
     commandId: command.commandId,
     expectedVisitId: command.expectedVisitId,
     occurredAt: command.occurredAt,
-    type: command.type,
-    nextVisitId: currentVisitId,
-    ...(command.type === "return" && command.reason !== undefined
-      ? { reason: command.reason }
-      : {}),
   };
+  let event: HistoryEntry;
+  if (command.type === "return") {
+    if (!next) throw new Error("A return must start a new visit");
+    event = {
+      ...metadata,
+      type: "return",
+      nextVisitId: next.id,
+      ...(command.reason === undefined ? {} : { reason: command.reason }),
+    };
+  } else {
+    event = { ...metadata, type: command.type, nextVisitId: currentVisitId };
+  }
+  const data = {
+    workflowName: definition.name,
+    visits,
+    history: [...state.history, event],
+  };
+  const nextState: WorkflowState =
+    currentVisitId === null
+      ? { ...data, status: "completed", currentVisitId: null }
+      : { ...data, status: "running", currentVisitId };
   return {
     type: "accepted",
-    state: {
-      workflowName: definition.name,
-      status: currentVisitId === null ? "completed" : "running",
-      currentVisitId,
-      visits,
-      history: [...state.history, event],
-    },
-    effects:
-      current.status === "awaiting_effect" && current.effect
-        ? [current.effect]
-        : [],
+    state: nextState,
+    effects: current.status === "awaiting_effect" ? [current.effect] : [],
   };
 }
 
@@ -337,6 +353,8 @@ export function transition<C>(
     throw new Error("Invalid workflow state");
   if (current.status === "awaiting_effect")
     return reject(state, "effect_pending");
+  if (current.status !== "awaiting_input")
+    throw new Error("Current visit is not awaiting input");
   const index = definition.order.indexOf(current.stepId);
   if (command.type === "return") {
     const target = definition.order.indexOf(command.target);
@@ -403,7 +421,7 @@ export function effectSucceeded<C>(
   const failure = preflight(definition, state, command);
   if (failure) return reject(state, failure);
   const current = state.visits.at(-1);
-  if (current?.status !== "awaiting_effect" || !current.effect)
+  if (current?.status !== "awaiting_effect")
     return reject(state, "no_pending_effect");
   if (current.effect.id !== command.effectId)
     return reject(state, "wrong_effect");

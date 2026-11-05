@@ -35,111 +35,143 @@ async function waitFor(
     "Workflow did not reach the expected state within 15 seconds",
   );
 }
-await request(
-  "/instances",
+const scenarios = [
   {
-    workflowName: "seal-request",
-    input: { documentKey: " ", destination: "" },
-  },
-  400,
-);
-const created = await request<{ id: string }>(
-  "/instances",
-  {
-    workflowName: "seal-request",
+    name: "seal-request",
+    steps: ["request", "approval", "completion"],
     input: {
       documentKey: "smoke/original.pdf",
       destination: "動作確認用サンプル",
     },
-    failFirstEffect: true,
+    revised: {
+      documentKey: "smoke/revised.pdf",
+      destination: "修正後のサンプル",
+    },
+    finalInput: { scannedDocumentKey: "smoke/scanned.pdf" },
+    invalid: { documentKey: " ", destination: "" },
   },
-  201,
-);
-const id = created.id;
-let instance = await waitFor(
-  id,
-  (item) => item.state.visits.at(-1)?.stepId === "approval",
-);
-assert.equal(
-  instance.effects.length,
-  1,
-  "Retried effect must be recorded once",
-);
-assert.equal(instance.initialState.visits[0]?.status, "awaiting_effect");
-assert.equal(
-  instance.state.history[0]?.occurredAt,
-  instance.initialState.history[0]?.occurredAt,
-);
-async function command(body: object) {
-  const commandId = crypto.randomUUID();
-  const current = instance.state.currentVisitId;
-  const nextRevision = instance.state.history.length + 1;
+  {
+    name: "expense-request",
+    steps: ["claim", "managerReview", "payment", "confirmation"],
+    input: { purpose: "交通費", amount: 3200, receiptKey: "smoke/receipt.pdf" },
+    revised: {
+      purpose: "交通費",
+      amount: 3000,
+      receiptKey: "smoke/receipt.pdf",
+    },
+    finalInput: { transferReference: "TRANSFER-TEST-1" },
+    invalid: { purpose: "交通費", amount: -1, receiptKey: "receipt.pdf" },
+  },
+];
+await request("/instances", { workflowName: "unknown", input: {} }, 400);
+for (const scenario of scenarios) {
   await request(
-    `/instances/${id}/commands`,
-    { ...body, commandId, expectedVisitId: current },
-    202,
+    "/instances",
+    { workflowName: scenario.name, input: scenario.invalid },
+    400,
   );
+  const created = await request<{ id: string }>(
+    "/instances",
+    {
+      workflowName: scenario.name,
+      input: scenario.input,
+      failFirstEffect: true,
+    },
+    201,
+  );
+  const id = created.id;
+  let instance = await waitFor(
+    id,
+    (item) => item.state.visits.at(-1)?.stepId === scenario.steps[1],
+  );
+  assert.equal(instance.state.workflowName, scenario.name);
+  assert.equal(
+    instance.effects.length,
+    1,
+    "Retried effect must be recorded once",
+  );
+  assert.equal(instance.initialState.visits[0]?.status, "awaiting_effect");
+  assert.equal(
+    instance.state.history[0]?.occurredAt,
+    instance.initialState.history[0]?.occurredAt,
+  );
+  async function command(body: object) {
+    const commandId = crypto.randomUUID();
+    await request(
+      `/instances/${id}/commands`,
+      { ...body, commandId, expectedVisitId: instance.state.currentVisitId },
+      202,
+    );
+    for (let i = 0; i < 150; i++) {
+      const receipt = await request<{ type: string }>(
+        `/instances/${id}/receipts?commandId=${commandId}`,
+      );
+      if (receipt.type === "accepted") {
+        instance = await request<InstanceDetail>(`/instances/${id}`);
+        return;
+      }
+      assert.equal(receipt.type, "pending");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("Command receipt was not persisted");
+  }
+  await command({ type: "complete", stepId: scenario.steps[1], input: {} });
+  await command({
+    type: "return",
+    target: scenario.steps[0],
+    reason: "入力内容を修正してください",
+  });
+  assert.equal(instance.state.visits.at(-1)?.id, "visit:4");
+  await command({
+    type: "complete",
+    stepId: scenario.steps[0],
+    input: scenario.revised,
+  });
   instance = await waitFor(
     id,
-    (item) => item.state.history.length >= nextRevision,
+    (item) => item.state.visits.at(-1)?.stepId === scenario.steps[1],
   );
-  for (let attempt = 0; attempt < 150; attempt++) {
-    const receipt = await request<{ type: string }>(
-      `/instances/${id}/receipts?commandId=${commandId}`,
-    );
-    if (receipt.type === "accepted") return;
-    assert.equal(receipt.type, "pending");
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error("Command receipt was not persisted");
-}
-await command({ type: "complete", stepId: "approval", input: {} });
-await command({
-  type: "return",
-  target: "request",
-  reason: "提出先を修正してください",
-});
-assert.equal(instance.state.visits.at(-1)?.id, "visit:4");
-await command({
-  type: "complete",
-  stepId: "request",
-  input: { documentKey: "smoke/revised.pdf", destination: "修正後のサンプル" },
-});
-instance = await waitFor(
-  id,
-  (item) => item.state.visits.at(-1)?.stepId === "approval",
-);
-await command({ type: "complete", stepId: "approval", input: {} });
-await request(
-  `/instances/${id}/commands`,
-  {
+  await command({ type: "complete", stepId: scenario.steps[1], input: {} });
+  await request(
+    `/instances/${id}/commands`,
+    {
+      type: "complete",
+      stepId: scenario.steps[1],
+      input: {},
+      commandId: crypto.randomUUID(),
+      expectedVisitId: "visit:2",
+    },
+    409,
+  );
+  await command({
     type: "complete",
-    stepId: "approval",
-    input: {},
-    commandId: crypto.randomUUID(),
-    expectedVisitId: "visit:2",
-  },
-  409,
-);
-await command({
-  type: "complete",
-  stepId: "completion",
-  input: { scannedDocumentKey: "smoke/scanned.pdf" },
-});
-instance = await waitFor(
-  id,
-  (item) =>
-    item.state.status === "completed" && item.runtimeStatus === "complete",
-);
-assert.equal(instance.effects.length, 3);
-assert.equal(instance.state.visits.length, 6);
-assert.equal(
-  instance.state.history.find((item) => item.type === "return")?.reason,
-  "提出先を修正してください",
-);
-assert.ok(instance.state.history.every((item) => item.occurredAt));
-const restored = await request<InstanceDetail>(`/instances/${id}`);
-assert.deepEqual(restored.state, instance.state);
-console.log(
-  `✓ 初回検証・副作用再試行・承認・差戻し・再申請・完了・D1 復元を確認: ${base}/?instance=${id}`,
-);
+    stepId: scenario.steps[2],
+    input: scenario.finalInput,
+  });
+  for (const stepId of scenario.steps.slice(3)) {
+    instance = await waitFor(
+      id,
+      (item) => item.state.visits.at(-1)?.stepId === stepId,
+    );
+    await command({ type: "complete", stepId, input: {} });
+  }
+  instance = await waitFor(
+    id,
+    (item) =>
+      item.state.status === "completed" && item.runtimeStatus === "complete",
+  );
+  assert.equal(instance.effects.length, 3);
+  assert.equal(instance.state.visits.length, scenario.steps.length + 3);
+  assert.equal(
+    instance.state.history.find((item) => item.type === "return")?.reason,
+    "入力内容を修正してください",
+  );
+  assert.ok(instance.state.history.every((item) => item.occurredAt));
+  assert.deepEqual(
+    (await request<InstanceDetail>(`/instances/${id}`)).state,
+    instance.state,
+  );
+  console.log(
+    `✓ ${scenario.name}: 初回検証・副作用再試行・承認・差戻し・再申請・完了・D1 復元: ${base}/?instance=${id}`,
+  );
+}
