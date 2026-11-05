@@ -1,6 +1,10 @@
 import { expect, test } from "vitest";
-import type { Command, Effect, WorkflowState } from "../../src/workflow.ts";
-import { initialState, transition } from "../../src/workflow.ts";
+import type {
+  Effect,
+  RuntimeCommand,
+  WorkflowState,
+} from "../../src/workflow.ts";
+import { executeEffect, initialState, transition } from "../../src/workflow.ts";
 import { expenseRequest, sealRequest } from "./definition.ts";
 import type { Runtime } from "./runner.ts";
 import { runWorkflow } from "./runner.ts";
@@ -18,7 +22,7 @@ function start() {
   if (result.type !== "accepted") throw new Error(result.reason);
   return { initialState: result.state, failFirstEffect: false };
 }
-function commands(): Command[] {
+function commands(): RuntimeCommand[] {
   return [
     {
       type: "complete",
@@ -72,7 +76,7 @@ function commands(): Command[] {
 }
 function harness(pending = commands()) {
   const stepResults = new Map<string, string | WorkflowState>();
-  const events = new Map<string, Command>();
+  const events = new Map<string, RuntimeCommand>();
   const names: string[] = [];
   const effects: Effect[] = [];
   const published: WorkflowState[] = [];
@@ -208,6 +212,30 @@ test("effect retry preserves the same accepted input and effect ID", async () =>
   expect(payload.initialState.history).toHaveLength(1);
 });
 
+test("runtime supplies the effect's state for typed past inputs and preserves it on replay", async () => {
+  const h = harness();
+  const destinations: string[] = [];
+  const definition = sealRequest.withHandlers<undefined>({
+    request: () => {},
+    completion: ({ inputs }) => {
+      const request = inputs.latest("request");
+      if (!request) throw new Error("Missing request");
+      destinations.push(request.destination);
+      expect(inputs.all("request").map((item) => item.visitId)).toEqual([
+        "visit:1",
+        "visit:4",
+      ]);
+    },
+  });
+  h.runtime.execute = async (_effect, state) =>
+    executeEffect(definition, state, undefined);
+  const payload = start();
+  const state = await runWorkflow(definition, payload, h.runtime);
+  expect(destinations).toEqual(["修正先"]);
+  expect(await runWorkflow(definition, payload, h.runtime)).toEqual(state);
+  expect(destinations).toEqual(["修正先"]);
+});
+
 test("runs and replays a second four-step workflow with different IDs using the same runtime", async () => {
   const begun = transition(expenseRequest, initialState(expenseRequest), {
     type: "complete",
@@ -218,7 +246,7 @@ test("runs and replays a second four-step workflow with different IDs using the 
     occurredAt,
   });
   if (begun.type !== "accepted") throw new Error(begun.reason);
-  const pending: Command[] = [
+  const pending: RuntimeCommand[] = [
     {
       type: "complete",
       stepId: "managerReview",

@@ -1,4 +1,4 @@
-import type { WorkflowState } from "../../src/workflow.ts";
+import type { Json, WorkflowState } from "../../src/workflow.ts";
 import type {
   CommandResult,
   EffectRun,
@@ -71,7 +71,8 @@ export async function readEffects(
   return rows.results.map((row) => ({
     effectId: row.effect_id,
     stepId: row.step_id,
-    input: JSON.parse(row.input),
+    // Written only from validated effect inputs; restore the trusted JSON value.
+    input: JSON.parse(row.input) as Json,
     occurredAt: row.occurred_at,
   }));
 }

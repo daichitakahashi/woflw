@@ -1,5 +1,6 @@
 import * as v from "valibot";
-import type { RuntimeDefinition } from "./definition.ts";
+import type { RuntimeDefinition, Schema } from "./definition.ts";
+import { stepExecution } from "./execution.ts";
 
 export type Json =
   | null
@@ -12,6 +13,8 @@ export type Json =
 export type {
   Definition,
   Field,
+  InputHistory,
+  PastInput,
   RuntimeDefinition,
   Step,
   StepId,
@@ -32,7 +35,33 @@ export type Metadata = {
   /** Supplied by the runtime; UTC ISO 8601 with millisecond precision. */
   readonly occurredAt: string;
 };
-export type Command = Metadata &
+type WorkflowSchemas = {
+  readonly steps: Record<string, { readonly input: Schema }>;
+};
+export type CompleteCommand<
+  D extends WorkflowSchemas,
+  K extends Extract<keyof D["steps"], string> = Extract<
+    keyof D["steps"],
+    string
+  >,
+> = {
+  [P in K]: Metadata & {
+    readonly type: "complete";
+    readonly stepId: P;
+    readonly input: v.InferInput<D["steps"][P]["input"]>;
+  };
+}[K];
+export type ReturnCommand<K extends string = string> = Metadata & {
+  readonly type: "return";
+  readonly target: K;
+  readonly reason?: string | undefined;
+};
+/** Statically checked commands; transition still validates them at runtime. */
+export type Command<D extends WorkflowSchemas> =
+  | CompleteCommand<D>
+  | ReturnCommand<Extract<keyof D["steps"], string>>;
+/** Transport-level shape. Input is untrusted until transition validates it. */
+export type RuntimeCommand = Metadata &
   (
     | {
         readonly type: "complete";
@@ -287,7 +316,7 @@ function accept<C>(
   definition: RuntimeDefinition<C>,
   state: WorkflowState,
   current: Visit,
-  command: Command | EffectSuccess,
+  command: RuntimeCommand | EffectSuccess,
   destination: string | null | undefined,
 ): TransitionResult {
   const next: Visit | undefined =
@@ -435,12 +464,21 @@ export function effectSucceeded<C>(
   );
 }
 
-/** I/O adapter helper. Use only a trusted effect produced by this definition. */
+/** Execute the pending effect using a trusted persisted state from this definition. */
 export async function executeEffect<C>(
   definition: RuntimeDefinition<C>,
-  effect: Effect,
+  state: WorkflowState,
   context: NoInfer<C>,
 ): Promise<void> {
+  if (state.workflowName !== definition.name)
+    throw new Error("State belongs to a different workflow");
+  const index = state.visits.findIndex(
+    (visit) => visit.id === state.currentVisitId,
+  );
+  const visit = state.visits[index];
+  if (state.status !== "running" || visit?.status !== "awaiting_effect")
+    throw new Error("No pending effect");
+  const effect = visit.effect;
   const step = Object.hasOwn(definition.steps, effect.stepId)
     ? definition.steps[effect.stepId]
     : undefined;
@@ -452,5 +490,24 @@ export async function executeEffect<C>(
     throw new Error("Unknown effect handler");
   }
   // Give each attempt its own copy so a handler cannot mutate persisted input.
-  await step.execute(jsonSnapshot(effect.input), context);
+  // Snapshot all past inputs before invoking user code. Never reparse schema outputs.
+  const past = state.visits
+    .slice(0, index)
+    .filter((visit) => visit.status === "completed")
+    .map((visit) => ({
+      stepId: visit.stepId,
+      visitId: visit.id,
+      input: jsonSnapshot(visit.input),
+    }));
+  const all = (stepId: string) => {
+    if (!Object.hasOwn(definition.steps, stepId))
+      throw new Error("Unknown input step");
+    return past
+      .filter((item) => item.stepId === stepId)
+      .map(({ visitId, input }) => ({ visitId, input: jsonSnapshot(input) }));
+  };
+  await step[stepExecution](jsonSnapshot(effect.input), context, {
+    latest: (stepId) => all(stepId).at(-1)?.input,
+    all,
+  });
 }

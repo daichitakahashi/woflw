@@ -59,13 +59,13 @@ test("server handlers receive schema OUTPUT and their own context without mutati
   if (result.type !== "accepted" || !result.effects[0])
     throw new Error("No effect");
   expect(saved).toEqual([]);
-  await executeEffect(bound, result.effects[0], {
+  await executeEffect(bound, result.state, {
     save: (amount) => saved.push(amount),
   });
   expect(saved).toEqual([100]);
   expect(result.state.visits[0]?.input).toEqual({ amount: 100 });
   await expect(
-    executeEffect(declaration, result.effects[0], undefined),
+    executeEffect(declaration, result.state, undefined),
   ).rejects.toThrow("not bound");
 });
 
@@ -129,6 +129,6 @@ test("bound definitions retain their registered handlers if the caller later cha
   const result = start(bound, { amount: "100" }, metadata);
   if (result.type !== "accepted" || !result.effects[0])
     throw new Error("No effect");
-  await executeEffect(bound, result.effects[0], undefined);
+  await executeEffect(bound, result.state, undefined);
   expect(calls).toEqual(["original"]);
 });

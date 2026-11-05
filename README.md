@@ -48,6 +48,14 @@ Valibot で業務フローを定義し、入力の検証・状態遷移・副作
 **コマンド**は、状態に対する操作の要求です。
 `complete` は現在のステップに入力を提出し、`return` は現在より前のステップへ差し戻します。
 
+`definition.complete(...)` の戻り値には、ステップ ID と対応する入力型が保持されます。
+複数種類のコマンドを扱う場合は `Command<typeof definition>` を使い、`type`・`stepId` で入力型を絞り込めます。
+入力は変換前のスキーマ型、ハンドラーは変換後のスキーマ型です。
+
+外部から届くコマンドの型は `RuntimeCommand` で、未検証の `input` は `unknown` です。
+`transition`・`start`・`effectSucceeded` の入口も `unknown` を受け付け、実行時に検証します。
+検証・保存後の汎用データは `Json` で表します。
+
 各コマンドには、重複検出用の `commandId`、対象訪問を確認する `expectedVisitId`、操作日時の `occurredAt` を持たせます。
 日時は外部で確定した UTC 文字列です。受理済み ID の再送や、古い訪問への操作は拒否します。
 
@@ -68,6 +76,26 @@ Valibot で業務フローを定義し、入力の検証・状態遷移・副作
 副作用がなければ、入力受理と同時に進みます。
 失敗した副作用は同じ計画で再試行でき、入力の再提出は不要です。
 外部処理の重複実行への対策は、実行基盤や接続先で行います。
+
+ハンドラーには `input`・`context` に加えて `inputs` が渡されます。
+`withHandlers` ではステップ ID と変換後の入力型を定義から推論します。
+
+```ts
+completion: async ({ input, inputs, context }) => {
+  const request = inputs.latest("request"); // 申請の入力型 | undefined
+  if (!request) throw new Error("申請入力がありません");
+  await context.saveDocument(input.scannedDocumentKey, request.destination);
+}
+```
+
+`inputs.latest(stepId)` は最新の過去入力、`inputs.all(stepId)` は古い順の `{ visitId, input }` 配列です。
+実行中の訪問より前の完了済み訪問を対象とし、差戻し前の入力や同じステップの過去入力も含みます。
+未完了の現在の入力は `input` から参照し、過去入力がない場合は `undefined` / 空配列を返します。
+取得値はコピーされるため、変更しても保存済み状態には影響しません。
+`step(schema, handler)` に直接書くハンドラーでは、過去入力は汎用の `Json` 型になります。
+
+外部ランタイムは `executeEffect(definition, pendingState, context)` に実行待ち状態を渡します。
+同じ保存済み状態から再試行すると、同じ過去入力を参照できます。
 
 定義とハンドラーの例：[examples/seal-request.ts](examples/seal-request.ts)
 

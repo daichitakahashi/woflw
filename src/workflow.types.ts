@@ -2,6 +2,7 @@ import * as v from "valibot";
 import { sealRequest } from "../examples/seal-request.ts";
 import type {
   AwaitingInputVisit,
+  Command,
   Effect,
   HistoryEntry,
   Inspection,
@@ -73,13 +74,7 @@ workflow(({ step }) => ({
 }));
 void executeEffect(
   sealRequest,
-  {
-    id: "e",
-    visitId: "v",
-    stepId: "completion",
-    handler: "onComplete",
-    input: {},
-  },
+  {} as WorkflowState,
   // @ts-expect-error execution context must supply saveDocument
   {},
 );
@@ -301,3 +296,80 @@ void [
 ];
 // @ts-expect-error handlers are now passed directly, not to a returned function
 shared.withHandlers<undefined>();
+
+const completionCommand = sealRequest.complete(
+  "completion",
+  { scannedDocumentKey: "scan" },
+  metadata,
+);
+export type CompletionCommandType = Expect<
+  Equal<typeof completionCommand.type, "complete">
+>;
+export type CompletionCommandStep = Expect<
+  Equal<typeof completionCommand.stepId, "completion">
+>;
+export type CompletionCommandInput = Expect<
+  Equal<typeof completionCommand.input, { scannedDocumentKey: string }>
+>;
+const returnCommand = shared.return("amount", metadata);
+export type ReturnCommandTarget = Expect<
+  Equal<typeof returnCommand.target, "amount">
+>;
+export type ReturnCommandType = Expect<
+  Equal<typeof returnCommand.type, "return">
+>;
+const transformedCommand = transformed.complete(
+  "transformed",
+  "hello",
+  metadata,
+);
+export type TransformedCommandInput = Expect<
+  Equal<typeof transformedCommand.input, string>
+>;
+const boundCommand = bound.complete("amount", { value: "100" }, metadata);
+export type BoundCommandInput = Expect<
+  Equal<typeof boundCommand.input, { value: string }>
+>;
+
+export function commandNarrowing(command: Command<typeof sealRequest>) {
+  if (command.type === "complete" && command.stepId === "completion") {
+    const input: { scannedDocumentKey: string } = command.input;
+    // @ts-expect-error input corresponds to completion, not request
+    const documentKey: string = command.input.documentKey;
+    void [input, documentKey];
+  }
+  if (command.type === "return") {
+    const target: StepId<typeof sealRequest> = command.target;
+    void target;
+  }
+}
+const invalidCommand: Command<typeof sealRequest> = {
+  ...metadata,
+  type: "complete",
+  stepId: "completion",
+  // @ts-expect-error a stored typed command must preserve the step/input pair
+  input: { documentKey: "doc" },
+};
+// @ts-expect-error raw execution is internal; use executeEffect
+sealRequest.steps.completion.execute({}, {});
+void invalidCommand;
+
+shared.withHandlers<undefined>({
+  amount: ({ inputs }) => {
+    const latest = inputs.latest("amount");
+    type Latest = Expect<Equal<typeof latest, { value: number } | undefined>>;
+    const all = inputs.all("amount");
+    const visitId: string | undefined = all[0]?.visitId;
+    const value: number | undefined = all[0]?.input.value;
+    // @ts-expect-error history uses schema OUTPUT, not INPUT
+    const raw: string | undefined = latest?.value;
+    // @ts-expect-error unknown step IDs cannot be referenced
+    inputs.latest("missing");
+    // @ts-expect-error all also checks the step ID
+    inputs.all("missing");
+    // @ts-expect-error a past input may not exist
+    const required: { value: number } = latest;
+    const checked: Latest = true;
+    void [visitId, value, raw, required, checked];
+  },
+});

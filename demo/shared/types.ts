@@ -1,4 +1,4 @@
-import type { WorkflowState } from "../../src/workflow.ts";
+import type { Json, WorkflowState } from "../../src/workflow.ts";
 
 export type StartPayload = {
   initialState: WorkflowState;
@@ -7,7 +7,7 @@ export type StartPayload = {
 export type EffectRun = {
   effectId: string;
   stepId: string;
-  input: unknown;
+  input: Json;
   occurredAt: string;
 };
 export type InstanceSummary = {

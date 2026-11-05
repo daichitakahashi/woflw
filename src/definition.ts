@@ -1,5 +1,12 @@
 import type * as v from "valibot";
-import type { Command, Metadata } from "./workflow.ts";
+import { stepExecution } from "./execution.ts";
+import type {
+  CompleteCommand,
+  Json,
+  Metadata,
+  ReturnCommand,
+  RuntimeCommand,
+} from "./workflow.ts";
 
 export type Schema = v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>;
 export type Field = {
@@ -10,9 +17,25 @@ export type Field = {
   readonly example?: string | number;
   readonly required?: boolean;
 };
-export type Handler<S extends Schema, C> = (args: {
+type InputSchemas = Record<string, { readonly input: Schema }>;
+export type PastInput<T> = { readonly visitId: string; readonly input: T };
+/** Completed visits before the executing visit, including earlier return cycles. */
+export type InputHistory<S extends InputSchemas> = {
+  readonly latest: <K extends Extract<keyof S, string>>(
+    stepId: K,
+  ) => v.InferOutput<S[K]["input"]> | undefined;
+  readonly all: <K extends Extract<keyof S, string>>(
+    stepId: K,
+  ) => readonly PastInput<v.InferOutput<S[K]["input"]>>[];
+};
+export type RuntimeInputHistory = {
+  readonly latest: (stepId: string) => Json | undefined;
+  readonly all: (stepId: string) => readonly PastInput<Json>[];
+};
+export type Handler<S extends Schema, C, H = RuntimeInputHistory> = (args: {
   input: v.InferOutput<S>;
   context: C;
+  inputs: H;
 }) => void | Promise<void>;
 type StepOptions<S extends Schema> = {
   readonly title?: string;
@@ -29,19 +52,31 @@ export type Step<S extends Schema, C, E extends boolean = boolean> = {
   readonly actionLabel: string;
   readonly form: Readonly<Record<string, Field>>;
   readonly hasEffect: E;
-  readonly execute: (input: unknown, context: C) => Promise<void>;
+  readonly [stepExecution]: (
+    input: Json,
+    context: C,
+    inputs: RuntimeInputHistory,
+  ) => Promise<void>;
 };
 type Steps<C> = Record<string, Step<Schema, C>>;
 export type StepId<D extends { steps: object }> = Extract<
   keyof D["steps"],
   string
 >;
-type Handlers<S extends Steps<unknown>, C> = {
+type SchemaSteps = Record<string, { input: Schema; hasEffect: boolean }>;
+type CompleteArguments<S extends SchemaSteps> = {
+  [K in Extract<keyof S, string>]: [
+    stepId: K,
+    input: v.InferInput<S[K]["input"]>,
+    metadata: Metadata,
+  ];
+}[Extract<keyof S, string>];
+type Handlers<S extends SchemaSteps, C> = {
   readonly [K in keyof S as S[K]["hasEffect"] extends false
     ? never
-    : K]: Handler<S[K]["input"], C>;
+    : K]: Handler<S[K]["input"], C, InputHistory<S>>;
 };
-type BoundSteps<S extends Steps<unknown>, C> = {
+type BoundSteps<S extends SchemaSteps, C> = {
   readonly [K in keyof S]: Step<S[K]["input"], C, S[K]["hasEffect"]>;
 };
 export type Definition<C, S extends Steps<C> = Steps<C>> = {
@@ -50,29 +85,17 @@ export type Definition<C, S extends Steps<C> = Steps<C>> = {
   readonly description: string;
   readonly steps: S;
   readonly order: readonly Extract<keyof S, string>[];
-  readonly complete: (
-    ...args: {
-      [K in Extract<keyof S, string>]: [
-        stepId: K,
-        input: v.InferInput<S[K]["input"]>,
-        metadata: Metadata,
-      ];
-    }[Extract<keyof S, string>]
-  ) => Command;
-  readonly return: (
-    target: Extract<keyof S, string>,
+  readonly complete: <A extends CompleteArguments<S>>(
+    ...args: A
+  ) => CompleteCommand<{ steps: S }, A[0]>;
+  readonly return: <K extends Extract<keyof S, string>>(
+    target: K,
     metadata: Metadata,
     reason?: string,
-  ) => Command;
+  ) => ReturnCommand<K>;
   readonly withHandlers: <Context>(
-    handlers: Handlers<SchemaSteps<S>, Context>,
-  ) => Definition<Context, BoundSteps<SchemaSteps<S>, Context>>;
-};
-// Strip the execution context when computing the map of schema-specific handlers.
-type SchemaSteps<
-  S extends Record<string, { input: Schema; hasEffect: boolean }>,
-> = {
-  [K in keyof S]: Step<S[K]["input"], unknown, S[K]["hasEffect"]>;
+    handlers: Handlers<S, Context>,
+  ) => Definition<Context, BoundSteps<S, Context>>;
 };
 export type RuntimeDefinition<C> = Pick<
   Definition<C>,
@@ -97,10 +120,17 @@ function makeDefinition<C, S extends Steps<C>>(
       "A workflow needs a name and at least one non-empty step ID",
     );
   function withHandlers<Context>(
-    handlers: Handlers<SchemaSteps<S>, Context>,
-  ): Definition<Context, BoundSteps<SchemaSteps<S>, Context>> {
+    handlers: Handlers<S, Context>,
+  ): Definition<Context, BoundSteps<S, Context>> {
     // A single erasure boundary for dynamically looking up schema-specific handlers.
-    const lookup = { ...handlers } as Record<string, Handler<Schema, Context>>;
+    const lookup = { ...handlers } as Record<
+      string,
+      (args: {
+        input: Json;
+        context: Context;
+        inputs: RuntimeInputHistory;
+      }) => void | Promise<void>
+    >;
     const expected = new Set<string>(
       order.filter((key) => declaredSteps[key]?.hasEffect),
     );
@@ -126,22 +156,30 @@ function makeDefinition<C, S extends Steps<C>>(
           actionLabel: step.actionLabel,
           form: step.form,
           hasEffect: step.hasEffect,
-          async execute(input, context) {
+          async [stepExecution](input, context, inputs) {
             const handler = Object.hasOwn(lookup, key)
               ? lookup[key]
               : undefined;
-            if (handler) await handler({ input, context });
+            if (handler) await handler({ input, context, inputs });
           },
         };
         return [key, Object.freeze(next)];
       }),
-    ) as BoundSteps<SchemaSteps<S>, Context>;
-    return makeDefinition<Context, BoundSteps<SchemaSteps<S>, Context>>(
+    ) as BoundSteps<S, Context>;
+    return makeDefinition<Context, BoundSteps<S, Context>>(
       name,
       title,
       description,
       bound,
     );
+  }
+  function complete<A extends CompleteArguments<S>>(
+    ...args: A
+  ): CompleteCommand<{ steps: S }, A[0]>;
+  function complete(
+    ...[stepId, input, metadata]: CompleteArguments<S>
+  ): RuntimeCommand {
+    return { ...metadata, type: "complete", stepId, input };
   }
   const definition: Definition<C, S> = {
     name,
@@ -150,12 +188,7 @@ function makeDefinition<C, S extends Steps<C>>(
     steps: declaredSteps,
     order: Object.freeze(order),
     withHandlers,
-    complete: (...[stepId, input, metadata]) => ({
-      ...metadata,
-      type: "complete",
-      stepId,
-      input,
-    }),
+    complete,
     return: (target, metadata, reason) => ({
       ...metadata,
       type: "return",
@@ -195,12 +228,16 @@ function createHelpers() {
       description: config.description ?? "",
       actionLabel: config.actionLabel ?? "提出する",
       form: Object.freeze({ ...config.form }),
-      async execute(value: unknown, context: undefined) {
+      async [stepExecution](
+        value: Json,
+        context: undefined,
+        inputs: RuntimeInputHistory,
+      ) {
         if (hasEffect && !handler)
           throw new Error("Effect handler is not bound");
         // Values are persisted schema OUTPUT; parsing again would repeat transformations.
         if (handler)
-          await handler({ input: value as v.InferOutput<S>, context });
+          await handler({ input: value as v.InferOutput<S>, context, inputs });
       },
     });
   }

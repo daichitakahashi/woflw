@@ -3,7 +3,7 @@ import {
   type WorkflowEvent,
   type WorkflowStep,
 } from "cloudflare:workers";
-import type { Command, WorkflowState } from "../../src/workflow.ts";
+import type { RuntimeCommand, WorkflowState } from "../../src/workflow.ts";
 import { executeEffect } from "../../src/workflow.ts";
 import type { StartPayload } from "../shared/types.ts";
 import { getDefinition } from "./definition.ts";
@@ -30,13 +30,13 @@ export class SealRequestWorkflow extends WorkflowEntrypoint<Env, StartPayload> {
           type: "command",
           timeout: "365 days",
         });
-        return JSON.parse(event.payload.command) as Command;
+        return JSON.parse(event.payload.command) as RuntimeCommand;
       },
       publish: (state) => publishState(this.env.DB, event.instanceId, state),
       recordCommand: (commandId, result) =>
         recordCommand(this.env.DB, event.instanceId, commandId, result),
       now: () => new Date().toISOString(),
-      execute: async (effect) => {
+      execute: async (effect, state) => {
         if (event.payload.failFirstEffect && effect.visitId === "visit:1") {
           const first = await this.env.DB.prepare(
             "INSERT INTO demo_failures (instance_id, effect_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
@@ -48,7 +48,7 @@ export class SealRequestWorkflow extends WorkflowEntrypoint<Env, StartPayload> {
               "デモ: 初回の副作用を一度だけ失敗させました。自動再試行します。",
             );
         }
-        await executeEffect(definition, effect, {
+        await executeEffect(definition, state, {
           record: async (stepId, input) => {
             await this.env.DB.prepare(
               "INSERT INTO effect_runs (instance_id, effect_id, step_id, input, occurred_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",

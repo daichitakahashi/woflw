@@ -1,7 +1,9 @@
 import * as v from "valibot";
 import { workflow } from "../src/workflow.ts";
 
-export type Context = { saveDocument: (documentKey: string) => Promise<void> };
+export type Context = {
+  saveDocument: (documentKey: string, destination: string) => Promise<void>;
+};
 
 // This declaration can be imported by a browser without importing service implementations.
 export const sealRequestDeclaration = workflow(({ step }) => ({
@@ -31,7 +33,9 @@ export const sealRequestDeclaration = workflow(({ step }) => ({
 
 // Bind this part on the server. input is inferred from the schema's OUTPUT.
 export const sealRequest = sealRequestDeclaration.withHandlers<Context>({
-  completion: async ({ input, context }) => {
-    await context.saveDocument(input.scannedDocumentKey);
+  completion: async ({ input, context, inputs }) => {
+    const request = inputs.latest("request");
+    if (!request) throw new Error("Missing request input");
+    await context.saveDocument(input.scannedDocumentKey, request.destination);
   },
 });

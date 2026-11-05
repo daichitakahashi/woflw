@@ -1,6 +1,6 @@
 import type {
-  Command,
   Effect,
+  RuntimeCommand,
   RuntimeDefinition,
   WorkflowState,
 } from "../../src/workflow.ts";
@@ -14,9 +14,9 @@ export type Runtime = {
     name: string,
     callback: () => Promise<WorkflowState>,
   ) => Promise<WorkflowState>;
-  waitForCommand: (name: string) => Promise<Command>;
+  waitForCommand: (name: string) => Promise<RuntimeCommand>;
   publish: (state: WorkflowState) => Promise<void>;
-  execute: (effect: Effect) => Promise<void>;
+  execute: (effect: Effect, state: WorkflowState) => Promise<void>;
   recordCommand: (id: string, result: CommandResult) => Promise<void>;
   now: () => string;
 };
@@ -35,7 +35,7 @@ export async function runWorkflow<C>(
     if (view.status === "awaiting_effect") {
       const effect = view.pendingEffects[0];
       const occurredAt = await runtime.doEffect(effect.id, async () => {
-        await runtime.execute(effect);
+        await runtime.execute(effect, state);
         return runtime.now();
       });
       const result = effectSucceeded(definition, state, {

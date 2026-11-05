@@ -355,11 +355,11 @@ test("effect execution failures preserve the pending input and allow retry of th
       if (calls === 1) throw new Error("temporary");
     },
   };
-  await expect(executeEffect(definition, effect, context)).rejects.toThrow(
+  await expect(executeEffect(definition, state, context)).rejects.toThrow(
     /temporary/,
   );
   assert.strictEqual(JSON.stringify(state), snapshot);
-  await executeEffect(definition, effect, context);
+  await executeEffect(definition, state, context);
   assert.strictEqual(calls, 2);
   assert.strictEqual(
     accepted(effectSucceeded(definition, state, notify(state, effect))).state
@@ -375,7 +375,7 @@ test("pending state round trips through JSON and can execute and acknowledge its
   const effect = current(restored).effect;
   assert.ok(effect);
   const saved: string[] = [];
-  await executeEffect(definition, effect, {
+  await executeEffect(definition, restored, {
     async saveDocument(key) {
       saved.push(key);
     },
@@ -416,7 +416,7 @@ test("schema output transformations are stored and passed to handlers exactly on
   const effect = result.effects[0];
   assert.ok(effect);
   const context = { saved: [] as number[] };
-  await executeEffect(transformed, effect, context);
+  await executeEffect(transformed, result.state, context);
   assert.deepEqual(context.saved, [5]);
 });
 
@@ -556,8 +556,8 @@ test("handler mutations cannot change persisted input or the next retry's input"
   const effect = result.effects[0];
   assert.ok(effect);
   deepFreeze(result.state);
-  await executeEffect(definition, effect, undefined);
-  await executeEffect(definition, effect, undefined);
+  await executeEffect(definition, result.state, undefined);
+  await executeEffect(definition, result.state, undefined);
   assert.deepEqual(current(result.state).input, { keys: ["original"] });
 });
 
