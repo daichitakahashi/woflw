@@ -56,11 +56,51 @@ Valibot で業務フローを定義し、入力の検証・状態遷移・副作
 `transition`・`start`・`effectSucceeded` の入口も `unknown` を受け付け、実行時に検証します。
 検証・保存後の汎用データは `Json` で表します。
 
-各コマンドには、重複検出用の `commandId`、対象訪問を確認する `expectedVisitId`、操作日時の `occurredAt` を持たせます。
+各操作コマンドには、重複検出用の `commandId`、対象訪問を確認する `expectedVisitId`、操作日時の `occurredAt`、操作したユーザーの `userId` を持たせます。
 日時は外部で確定した UTC 文字列です。受理済み ID の再送や、古い訪問への操作は拒否します。
 
 **`transition`** は、定義・状態・コマンドから、新しい状態と副作用の計画を返す純粋関数です。
 拒否した場合は状態を変更しません。時刻や乱数を内部で生成しません。
+
+## 実行者と担当
+
+`start`、`complete`、`return` に渡す `userId` は空でない文字列です。利用側が認証済みのユーザーから取得します。
+履歴のすべての項目に `userId` が保存され、`getHistory` から取得できます。自動処理の `effect_succeeded` は、その処理を起こした操作の `userId` を引き継ぎます。
+
+ステップには `assignee: string` を指定できます。ライブラリは両方の文字列をそのまま扱い、意味づけと権限判定を `start` と `transition` の最後の引数に渡す `authorize` に委ねます。例えば、`userId` をメールアドレス、`assignee` をグループ ID として使えます。
+
+```ts
+const definition = workflow(({ step }) => ({
+  name: "request",
+  steps: {
+    apply: step(v.object({}), { assignee: "requesters" }),
+    approve: step(v.object({}), { assignee: "approvers" }),
+  },
+}));
+
+const groupsByUser = new Map([
+  ["alice@example.com", new Set(["requesters"])],
+  ["bob@example.com", new Set(["approvers"])],
+]);
+const options: TransitionOptions = {
+  authorize: ({ userId, assignee }) =>
+    groupsByUser.get(userId)?.has(assignee) === true,
+};
+
+const result = start(
+  definition,
+  {},
+  { commandId, occurredAt, userId: authenticatedUser.email },
+  options,
+);
+// 後続の操作も同じ形式で判定します。
+// transition(definition, savedState, command, options);
+```
+
+担当を指定したステップでは、`authorize` が `true` を返した場合に進めます。未指定の判定や拒否は `forbidden` になります。担当を省略したステップでは判定を呼びません。
+差戻しでは操作元のステップに対して判定し、差戻し先では次の操作時にそのステップの担当を判定します。`inspect` の `availableActions` は状態上の操作可否を表します。
+
+`authorize` は同期関数です。外部サービスや DB から所属情報を取得する場合は、遷移を呼ぶ前に取得し、その結果を判定関数で参照します。遷移を再生する実行基盤では、判定に使った情報または確定した遷移結果を保存します。
 
 ## 副作用とハンドラー
 
@@ -123,7 +163,31 @@ UI はこれを参照して画面を組み立てます。
 | `executeEffect` / `effectSucceeded` | 副作用を実行し、その成功を状態に反映する |
 | `inspect` / `getHistory` | 操作情報・履歴を取得する |
 
-## ローカルデモ
+## Node.js の Web アプリ
+
+Node.js 24 と SQLite で起動します。
+
+```sh
+pnpm install
+pnpm web
+```
+
+[http://127.0.0.1:4173/](http://127.0.0.1:4173/) で、捺印申請と経費精算を開始できます。状態と履歴は `.woflw/web.sqlite` に保存され、サーバーを再起動しても続きから操作できます。ポートは `WOFLW_WEB_PORT`、DB ファイルは `WOFLW_WEB_DB` で変更できます。
+
+| HTTP API | リクエストと処理 |
+| --- | --- |
+| `POST /api/instances` | `{ workflowName, input }` を送ります。サーバーが `start` で初回入力を受理し、保存した状態と実行 ID `id` を返します。 |
+| `POST /api/commands` | `{ instanceId, commandId, expectedVisitId, input }` を送ります。サーバーが保存済みの状態を読み込み、現在の訪問に `transition` を適用します。 |
+| `POST /api/commands` で差戻し | `{ instanceId, commandId, expectedVisitId, type: "return", target, reason }` を送ります。`target` は差戻し先のステップ ID です。 |
+| `GET /api/instances/:id` | 現在の状態、初回入力を受理した時点の状態、副作用の実行記録を取得できます。 |
+
+`commandId` は操作ごとの UUID、`expectedVisitId` は画面に表示された訪問の ID です。受理済みの入力や履歴は、保存済み状態から復元するので再送は不要です。サーバーは固定のユーザー `demo@example.com` を操作に付与します。状態を更新する際は SQLite のリビジョンを照合し、同じ訪問に対する同時送信で一方が他方を上書きするのを防ぎます。
+
+副作用は入力受理後に SQLite から処理待ち状態を読み込み、バックグラウンドで実行します。捺印の完了時には最新の申請の提出先、経費の支払時には最新の経費申請の金額を `inputs.latest()` で取得します。デモの副作用は SQLite 内の記録で、成功時の状態更新と一緒に書き込みます。失敗時の試行回数と次の再試行時刻も保存します。外部サービスへの副作用を追加する場合は `effect.id` を使った重複対策を接続先に実装します。
+
+動作中の Node.js 版は `DEMO_RUNTIME=node DEMO_URL=http://127.0.0.1:4173 pnpm demo:smoke` で検証できます。
+
+## Cloudflare Workflows のローカルデモ
 
 ```sh
 pnpm install
@@ -136,6 +200,7 @@ React・Worker・Cloudflare Workflows・D1 をローカルで動かし、開始�
 
 Worker が初回入力を受理し、固定の開始状態を Workflows に渡します。
 Workflows は保存済みイベント・ステップ結果から同じ処理順を再現し、D1 には UI が照会する状態を保存します。
+デモは固定のユーザー `demo@example.com` を使い、捺印申請の申請・承認をグループ所属で判定します。受理した操作の実行者は画面の履歴に表示されます。
 
 - [共有する業務定義](demo/shared/schema.ts)
 - [サーバー側ハンドラー](demo/server/definition.ts)

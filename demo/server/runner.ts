@@ -2,13 +2,14 @@ import type {
   Effect,
   RuntimeCommand,
   RuntimeDefinition,
+  TransitionOptions,
   WorkflowState,
 } from "../../src/workflow.ts";
 import { effectSucceeded, inspect, transition } from "../../src/workflow.ts";
 import type { CommandResult, StartPayload } from "../shared/types.ts";
 
 // Narrow adapter boundary keeps Cloudflare imports out of the DSL and allows replay tests.
-export type Runtime = {
+export type Runtime = TransitionOptions & {
   doEffect: (name: string, callback: () => Promise<string>) => Promise<string>;
   doState: (
     name: string,
@@ -60,9 +61,9 @@ export async function runWorkflow<C>(
       const command = await runtime.waitForCommand(
         `command:${sequence++}:${visit.id}`,
       );
-      const result = transition(definition, state, command);
-      const next = result.state;
       state = await runtime.doState(`command-result:${sequence}`, async () => {
+        const result = transition(definition, state, command, runtime);
+        const next = result.state;
         if (result.type === "accepted") await runtime.publish(next);
         await runtime.recordCommand(
           command.commandId,

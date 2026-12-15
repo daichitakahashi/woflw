@@ -14,6 +14,7 @@ type Current<V extends AwaitingInputVisit | AwaitingEffectVisit> =
   StepReference & {
     readonly visit: V;
     readonly input: Schema;
+    readonly assignee?: string;
     readonly description: string;
     readonly actionLabel: string;
     readonly form: Readonly<Record<string, Field>>;
@@ -128,6 +129,7 @@ export function inspect<C>(
       ...ref,
       visit,
       input: step.input,
+      ...(step.assignee === undefined ? {} : { assignee: step.assignee }),
       description: step.description,
       actionLabel: step.actionLabel,
       form: step.form,

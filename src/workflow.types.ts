@@ -24,12 +24,20 @@ export type SealSteps = Expect<
   Equal<StepId<typeof sealRequest>, "request" | "approval" | "completion">
 >;
 const metadata = {
+  userId: "requester",
   commandId: "c",
   expectedVisitId: "visit:1",
   occurredAt: "2026-11-03T08:00:00.000Z",
 };
 sealRequest.complete("approval", {}, metadata);
 sealRequest.complete("completion", { scannedDocumentKey: "scan" }, metadata);
+const withoutUserId = {
+  commandId: "c",
+  expectedVisitId: "visit:1",
+  occurredAt: metadata.occurredAt,
+};
+// @ts-expect-error business commands require a user ID
+sealRequest.complete("approval", {}, withoutUserId);
 // @ts-expect-error unknown step
 sealRequest.complete("missing", {}, metadata);
 // @ts-expect-error missing required field
@@ -103,6 +111,7 @@ workflow(({ step }) => ({
 }));
 
 const withoutTimestamp = {
+  userId: "requester",
   commandId: "missing-time",
   expectedVisitId: "visit:1",
 };
@@ -167,6 +176,8 @@ bound.complete("missing", {}, metadata);
 // These functions are compiled, not executed. They verify correlated union members.
 export function historyNarrowing(state: import("./workflow.ts").WorkflowState) {
   for (const event of getHistory(shared, state)) {
+    const userId: string = event.userId;
+    void userId;
     switch (event.type) {
       case "complete": {
         const input: Json = event.input;

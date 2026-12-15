@@ -2,7 +2,11 @@ import * as v from "valibot";
 import { expect, test } from "vitest";
 import { executeEffect, start, transition, workflow } from "./workflow.ts";
 
-const metadata = { commandId: "start", occurredAt: "2026-11-05T00:00:00.000Z" };
+const metadata = {
+  userId: "requester",
+  commandId: "start",
+  occurredAt: "2026-11-05T00:00:00.000Z",
+};
 const declaration = workflow(({ step }) => ({
   name: "expense",
   title: "経費精算",

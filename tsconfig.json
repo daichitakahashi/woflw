@@ -18,6 +18,7 @@
     "src/**/*.ts",
     "examples/**/*.ts",
     "scripts/**/*.ts",
+    "demo/node/**/*.ts",
     "demo/vite.config.ts"
   ]
 }

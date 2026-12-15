@@ -9,6 +9,7 @@ export const sealRequest = workflow(({ step }) => ({
   description: "申請から承認、完了報告までの流れを実際に試せます。",
   steps: {
     request: step(v.object({ documentKey: text, destination: text }), {
+      assignee: "seal-requesters",
       title: "申請",
       description: "書類と提出先を指定",
       actionLabel: "申請する",
@@ -28,6 +29,7 @@ export const sealRequest = workflow(({ step }) => ({
       },
     }),
     approval: step(v.object({}), {
+      assignee: "seal-approvers",
       title: "承認",
       description: "申請内容を確認",
       actionLabel: "承認して次へ",

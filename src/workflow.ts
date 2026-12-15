@@ -29,12 +29,24 @@ export type {
 } from "./inspect.ts";
 export { getHistory, inspect } from "./inspect.ts";
 
-export type Metadata = {
+type EventMetadata = {
   readonly commandId: string;
   readonly expectedVisitId: string;
   /** Supplied by the runtime; UTC ISO 8601 with millisecond precision. */
   readonly occurredAt: string;
 };
+export type Metadata = EventMetadata & {
+  /** Identity supplied by the caller after authentication. */
+  readonly userId: string;
+};
+export type AuthorizeStep = (operation: {
+  readonly userId: string;
+  readonly assignee: string;
+  readonly workflowName: string;
+  readonly stepId: string;
+  readonly action: RuntimeCommand["type"];
+}) => boolean;
+export type TransitionOptions = { readonly authorize?: AuthorizeStep };
 type WorkflowSchemas = {
   readonly steps: Record<string, { readonly input: Schema }>;
 };
@@ -74,7 +86,7 @@ export type RuntimeCommand = Metadata &
         readonly reason?: string | undefined;
       }
   );
-export type EffectSuccess = Metadata & {
+export type EffectSuccess = EventMetadata & {
   readonly type: "effect_succeeded";
   readonly effectId: string;
 };
@@ -146,6 +158,7 @@ export type RejectionReason =
   | "workflow_completed"
   | "stale_visit"
   | "wrong_step"
+  | "forbidden"
   | "invalid_input"
   | "non_json_input"
   | "effect_pending"
@@ -195,15 +208,21 @@ export function start<C>(
   definition: RuntimeDefinition<C>,
   input: unknown,
   metadata: Omit<Metadata, "expectedVisitId">,
+  options?: TransitionOptions,
 ): TransitionResult {
   const state = initialState(definition);
-  return transition(definition, state, {
-    ...metadata,
-    type: "complete",
-    stepId: definition.order[0],
-    input,
-    expectedVisitId: state.currentVisitId,
-  });
+  return transition(
+    definition,
+    state,
+    {
+      ...metadata,
+      type: "complete",
+      stepId: definition.order[0],
+      input,
+      expectedVisitId: state.currentVisitId,
+    },
+    options,
+  );
 }
 
 const id = v.pipe(v.string(), v.minLength(1));
@@ -222,12 +241,14 @@ const metadata = { commandId: id, expectedVisitId: id, occurredAt: timestamp };
 const commandSchema = v.variant("type", [
   v.object({
     ...metadata,
+    userId: id,
     type: v.literal("complete"),
     stepId: id,
     input: v.unknown(),
   }),
   v.object({
     ...metadata,
+    userId: id,
     type: v.literal("return"),
     target: id,
     reason: v.optional(v.string()),
@@ -301,7 +322,7 @@ function reject(
 function preflight<C>(
   definition: RuntimeDefinition<C>,
   state: WorkflowState,
-  command: Metadata,
+  command: EventMetadata,
 ): Exclude<RejectionReason, "invalid_input"> | undefined {
   if (state.workflowName !== definition.name) return "wrong_workflow";
   // IDs are consumed only by accepted commands, across both command channels.
@@ -316,7 +337,7 @@ function accept<C>(
   definition: RuntimeDefinition<C>,
   state: WorkflowState,
   current: Visit,
-  command: RuntimeCommand | EffectSuccess,
+  command: (RuntimeCommand | EffectSuccess) & Metadata,
   destination: string | null | undefined,
 ): TransitionResult {
   const next: Visit | undefined =
@@ -333,10 +354,11 @@ function accept<C>(
   if (next) visits.push(next);
   const currentVisitId =
     destination === undefined ? current.id : (next?.id ?? null);
-  const metadata = {
+  const metadata: Metadata = {
     commandId: command.commandId,
     expectedVisitId: command.expectedVisitId,
     occurredAt: command.occurredAt,
+    userId: command.userId,
   };
   let event: HistoryEntry;
   if (command.type === "return") {
@@ -371,6 +393,7 @@ export function transition<C>(
   definition: RuntimeDefinition<C>,
   state: WorkflowState,
   rawCommand: unknown,
+  options?: TransitionOptions,
 ): TransitionResult {
   const parsed = v.safeParse(commandSchema, rawCommand);
   if (!parsed.success) return reject(state, "invalid_command");
@@ -384,6 +407,21 @@ export function transition<C>(
     return reject(state, "effect_pending");
   if (current.status !== "awaiting_input")
     throw new Error("Current visit is not awaiting input");
+  if (command.type === "complete" && command.stepId !== current.stepId)
+    return reject(state, "wrong_step");
+  const step = definition.steps[current.stepId];
+  if (!step) throw new Error("State references an unknown step");
+  if (
+    step.assignee !== undefined &&
+    options?.authorize?.({
+      userId: command.userId,
+      assignee: step.assignee,
+      workflowName: definition.name,
+      stepId: current.stepId,
+      action: command.type,
+    }) !== true
+  )
+    return reject(state, "forbidden");
   const index = definition.order.indexOf(current.stepId);
   if (command.type === "return") {
     const target = definition.order.indexOf(command.target);
@@ -397,9 +435,6 @@ export function transition<C>(
       command.target,
     );
   }
-  if (command.stepId !== current.stepId) return reject(state, "wrong_step");
-  const step = definition.steps[current.stepId];
-  if (!step) throw new Error("State references an unknown step");
   const result = v.safeParse(step.input, command.input);
   if (!result.success)
     return reject(
@@ -454,12 +489,18 @@ export function effectSucceeded<C>(
     return reject(state, "no_pending_effect");
   if (current.effect.id !== command.effectId)
     return reject(state, "wrong_effect");
+  const submission = state.history.at(-1);
+  if (
+    submission?.type !== "complete" ||
+    submission.expectedVisitId !== current.id
+  )
+    throw new Error("Pending effect must follow its accepted submission");
   const index = definition.order.indexOf(current.stepId);
   return accept(
     definition,
     state,
     { ...current, status: "completed" },
-    command,
+    { ...command, userId: submission.userId },
     definition.order[index + 1] ?? null,
   );
 }
