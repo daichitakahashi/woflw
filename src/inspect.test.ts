@@ -11,7 +11,11 @@ import {
   workflow,
 } from "./workflow.ts";
 
-const metadata = { commandId: "start", occurredAt: "2026-11-05T00:00:00.000Z" };
+const metadata = {
+  userId: "requester",
+  commandId: "start",
+  occurredAt: "2026-11-05T00:00:00.000Z",
+};
 const definition = workflow(({ step }) => ({
   name: "inspection",
   title: "確認用",
@@ -183,7 +187,11 @@ test("history distinguishes input acceptance, return and effect success without 
     }),
   );
   const completion = getHistory(definition, done).at(-1);
-  expect(completion).toMatchObject({ type: "effect_succeeded", to: null });
+  expect(completion).toMatchObject({
+    type: "effect_succeeded",
+    to: null,
+    userId: metadata.userId,
+  });
   expect(completion).not.toHaveProperty("input");
   expect(inspect(definition, done).status).toBe("completed");
 });

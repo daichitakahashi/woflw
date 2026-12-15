@@ -38,6 +38,7 @@ export type Handler<S extends Schema, C, H = RuntimeInputHistory> = (args: {
   inputs: H;
 }) => void | Promise<void>;
 type StepOptions<S extends Schema> = {
+  readonly assignee?: string;
   readonly title?: string;
   readonly description?: string;
   readonly actionLabel?: string;
@@ -47,6 +48,7 @@ type StepOptions<S extends Schema> = {
 };
 export type Step<S extends Schema, C, E extends boolean = boolean> = {
   readonly input: S;
+  readonly assignee?: string;
   readonly title: string;
   readonly description: string;
   readonly actionLabel: string;
@@ -151,6 +153,7 @@ function makeDefinition<C, S extends Steps<C>>(
         if (!step) throw new Error("Unknown step");
         const next: Step<Schema, Context> = {
           input: step.input,
+          ...(step.assignee === undefined ? {} : { assignee: step.assignee }),
           title: step.title,
           description: step.description,
           actionLabel: step.actionLabel,
@@ -205,6 +208,7 @@ function createHelpers() {
   function step<S extends Schema>(
     input: S,
     onComplete: Handler<S, undefined>,
+    options?: StepOptions<NoInfer<S>>,
   ): Step<S, undefined, true>;
   function step<S extends Schema>(
     input: S,
@@ -217,17 +221,21 @@ function createHelpers() {
   function step<S extends Schema>(
     input: S,
     options?: Handler<S, undefined> | (StepOptions<S> & { effect?: boolean }),
+    handlerOptions?: StepOptions<S>,
   ): Step<S, undefined> {
     const handler = typeof options === "function" ? options : undefined;
-    const config = typeof options === "object" ? options : {};
-    const hasEffect = handler !== undefined || config.effect === true;
+    const config = typeof options === "function" ? handlerOptions : options;
+    const hasEffect =
+      handler !== undefined ||
+      (typeof options === "object" && options.effect === true);
     return Object.freeze({
       input,
       hasEffect,
-      title: config.title ?? "",
-      description: config.description ?? "",
-      actionLabel: config.actionLabel ?? "提出する",
-      form: Object.freeze({ ...config.form }),
+      ...(config?.assignee === undefined ? {} : { assignee: config.assignee }),
+      title: config?.title ?? "",
+      description: config?.description ?? "",
+      actionLabel: config?.actionLabel ?? "提出する",
+      form: Object.freeze({ ...config?.form }),
       async [stepExecution](
         value: Json,
         context: undefined,

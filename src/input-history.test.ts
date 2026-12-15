@@ -26,6 +26,7 @@ const declaration = workflow(({ step }) => ({
   },
 }));
 const metadata = (state: WorkflowState) => ({
+  userId: "requester",
   commandId: `command:${state.history.length}`,
   expectedVisitId: state.currentVisitId ?? "",
   occurredAt: "2026-11-06T00:00:00.000Z",

@@ -1,11 +1,19 @@
 import * as v from "valibot";
 import { assert, expect, test } from "vitest";
 import { sealRequest } from "../examples/seal-request.ts";
-import type { Effect, TransitionResult, WorkflowState } from "./workflow.ts";
+import type {
+  Effect,
+  TransitionOptions,
+  TransitionResult,
+  WorkflowState,
+} from "./workflow.ts";
 import {
   effectSucceeded,
   executeEffect,
+  getHistory,
   initialState,
+  inspect,
+  start,
   transition,
   workflow,
 } from "./workflow.ts";
@@ -23,7 +31,12 @@ function meta(
   commandId = `cmd:${state.history.length + 1}`,
 ) {
   assert.ok(state.currentVisitId);
-  return { commandId, expectedVisitId: state.currentVisitId, occurredAt };
+  return {
+    userId: "requester",
+    commandId,
+    expectedVisitId: state.currentVisitId,
+    occurredAt,
+  };
 }
 function accepted(result: TransitionResult) {
   assert.strictEqual(result.type, "accepted");
@@ -98,6 +111,91 @@ test("valid complete advances, keeps validated input and history", () => {
   assert.deepEqual(result.state.visits[0]?.input, request);
   assert.strictEqual(result.state.history[0]?.type, "complete");
   assert.deepEqual(result.effects, []);
+});
+
+test("assignees use the caller's policy for starting, completing and returning", () => {
+  const secured = workflow(({ step }) => ({
+    name: "secured",
+    steps: {
+      request: step(v.object({}), { assignee: "submitters" }),
+      review: step(v.object({}), { assignee: "reviewers", effect: true }),
+    },
+  })).withHandlers<undefined>({ review: () => {} });
+  const applicant = "applicant@example.com";
+  const reviewer = "reviewer@example.com";
+  const members = new Map([
+    ["submitters", applicant],
+    ["reviewers", reviewer],
+  ]);
+  const options: TransitionOptions = {
+    authorize: ({ assignee, userId }) => members.get(assignee) === userId,
+  };
+  const metadata = { commandId: "start", occurredAt, userId: applicant };
+  expect(start(secured, {}, metadata)).toMatchObject({ reason: "forbidden" });
+  expect(
+    start(secured, {}, { ...metadata, userId: reviewer }, options),
+  ).toMatchObject({ reason: "forbidden" });
+  const initial = accepted(start(secured, {}, metadata, options)).state;
+  expect(inspect(secured, initial).current?.assignee).toBe("reviewers");
+
+  const reviewMeta = { ...meta(initial), userId: applicant };
+  const approve = secured.complete("review", {}, reviewMeta);
+  const sendBack = secured.return("request", reviewMeta);
+  rejected(
+    transition(secured, initial, approve, options),
+    "forbidden",
+    initial,
+  );
+  rejected(
+    transition(secured, initial, sendBack, options),
+    "forbidden",
+    initial,
+  );
+  const returned = accepted(
+    transition(secured, initial, { ...sendBack, userId: reviewer }, options),
+  ).state;
+  expect(
+    getHistory(secured, JSON.parse(JSON.stringify(returned))),
+  ).toMatchObject([
+    { type: "complete", userId: applicant },
+    { type: "return", userId: reviewer },
+  ]);
+
+  const pending = accepted(
+    transition(secured, initial, { ...approve, userId: reviewer }, options),
+  ).state;
+  expect(getHistory(secured, pending).at(-1)).toMatchObject({
+    type: "complete",
+    userId: reviewer,
+  });
+  const done = accepted(
+    effectSucceeded(secured, JSON.parse(JSON.stringify(pending)), {
+      type: "effect_succeeded",
+      effectId: "visit:2:onComplete",
+      commandId: "review-effect",
+      expectedVisitId: "visit:2",
+      occurredAt,
+      userId: applicant,
+    }),
+  ).state;
+  expect(getHistory(secured, done).at(-1)).toMatchObject({
+    type: "effect_succeeded",
+    userId: reviewer,
+  });
+});
+
+test("business commands require a string user ID", () => {
+  const state = initialState(definition);
+  const { userId: _, ...metadata } = meta(state);
+  const withoutUserId = {
+    ...metadata,
+    type: "complete",
+    stepId: "request",
+    input: request,
+  };
+  for (const command of [withoutUserId, { ...withoutUserId, userId: 123 }]) {
+    rejected(transition(definition, state, command), "invalid_command", state);
+  }
 });
 
 test("invalid input is rejected without mutation and its command ID remains usable", () => {
@@ -746,6 +844,7 @@ test("a missing timestamp is rejected, while valid leap dates and arbitrary even
       type: "complete",
       stepId: "request",
       input: request,
+      userId: "requester",
       commandId: "missing-time",
       expectedVisitId: "visit:1",
     }),

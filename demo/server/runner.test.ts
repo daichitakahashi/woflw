@@ -5,20 +5,31 @@ import type {
   WorkflowState,
 } from "../../src/workflow.ts";
 import { executeEffect, initialState, transition } from "../../src/workflow.ts";
-import { expenseRequest, sealRequest } from "./definition.ts";
+import {
+  demoAuthorization,
+  demoUserId,
+  expenseRequest,
+  sealRequest,
+} from "./definition.ts";
 import type { Runtime } from "./runner.ts";
 import { runWorkflow } from "./runner.ts";
 
 const occurredAt = "2026-11-04T00:00:00.000Z";
 function start() {
-  const result = transition(sealRequest, initialState(sealRequest), {
-    type: "complete",
-    commandId: "start",
-    expectedVisitId: "visit:1",
-    occurredAt,
-    stepId: "request",
-    input: { documentKey: "original.pdf", destination: "取引先" },
-  });
+  const result = transition(
+    sealRequest,
+    initialState(sealRequest),
+    {
+      type: "complete",
+      commandId: "start",
+      expectedVisitId: "visit:1",
+      userId: demoUserId,
+      occurredAt,
+      stepId: "request",
+      input: { documentKey: "original.pdf", destination: "取引先" },
+    },
+    demoAuthorization,
+  );
   if (result.type !== "accepted") throw new Error(result.reason);
   return { initialState: result.state, failFirstEffect: false };
 }
@@ -30,6 +41,7 @@ function commands(): RuntimeCommand[] {
       input: {},
       commandId: "approve-1",
       expectedVisitId: "visit:2",
+      userId: demoUserId,
       occurredAt,
     },
     {
@@ -38,6 +50,7 @@ function commands(): RuntimeCommand[] {
       reason: "宛先修正",
       commandId: "return",
       expectedVisitId: "visit:3",
+      userId: demoUserId,
       occurredAt,
     },
     {
@@ -46,6 +59,7 @@ function commands(): RuntimeCommand[] {
       input: { documentKey: "original.pdf", destination: "修正先" },
       commandId: "resubmit",
       expectedVisitId: "visit:4",
+      userId: demoUserId,
       occurredAt,
     },
     {
@@ -54,6 +68,7 @@ function commands(): RuntimeCommand[] {
       input: {},
       commandId: "wrong-step",
       expectedVisitId: "visit:5",
+      userId: demoUserId,
       occurredAt,
     },
     {
@@ -62,6 +77,7 @@ function commands(): RuntimeCommand[] {
       input: {},
       commandId: "approve-2",
       expectedVisitId: "visit:5",
+      userId: demoUserId,
       occurredAt,
     },
     {
@@ -70,6 +86,7 @@ function commands(): RuntimeCommand[] {
       input: { scannedDocumentKey: "scanned.pdf" },
       commandId: "finish",
       expectedVisitId: "visit:6",
+      userId: demoUserId,
       occurredAt,
     },
   ];
@@ -83,6 +100,7 @@ function harness(pending = commands()) {
   const receipts: { id: string; type: string }[] = [];
   let interruptAt: string | null = null;
   const runtime: Runtime = {
+    ...demoAuthorization,
     doEffect: async (name, callback) => {
       names.push(name);
       if (name === interruptAt) throw new Error("interrupted");
@@ -166,7 +184,12 @@ test("replays the same durable steps, waits, returns and inputs without rerunnin
   const replayed = await runWorkflow(
     sealRequest,
     JSON.parse(JSON.stringify(payload)),
-    h.runtime,
+    {
+      ...h.runtime,
+      authorize: () => {
+        throw new Error("Authorization ran again during replay");
+      },
+    },
   );
   expect(h.names).toEqual(trace);
   expect(replayed).toEqual(state);
@@ -243,6 +266,7 @@ test("runs and replays a second four-step workflow with different IDs using the 
     input: { purpose: "交通費", amount: 3200, receiptKey: "receipt.pdf" },
     commandId: "start",
     expectedVisitId: "visit:1",
+    userId: demoUserId,
     occurredAt,
   });
   if (begun.type !== "accepted") throw new Error(begun.reason);
@@ -253,6 +277,7 @@ test("runs and replays a second four-step workflow with different IDs using the 
       input: {},
       commandId: "review",
       expectedVisitId: "visit:2",
+      userId: demoUserId,
       occurredAt,
     },
     {
@@ -261,6 +286,7 @@ test("runs and replays a second four-step workflow with different IDs using the 
       reason: "金額を修正",
       commandId: "return",
       expectedVisitId: "visit:3",
+      userId: demoUserId,
       occurredAt,
     },
     {
@@ -269,6 +295,7 @@ test("runs and replays a second four-step workflow with different IDs using the 
       input: { purpose: "交通費", amount: 3000, receiptKey: "receipt.pdf" },
       commandId: "revise",
       expectedVisitId: "visit:4",
+      userId: demoUserId,
       occurredAt,
     },
     {
@@ -277,6 +304,7 @@ test("runs and replays a second four-step workflow with different IDs using the 
       input: {},
       commandId: "review-2",
       expectedVisitId: "visit:5",
+      userId: demoUserId,
       occurredAt,
     },
     {
@@ -285,6 +313,7 @@ test("runs and replays a second four-step workflow with different IDs using the 
       input: { transferReference: "T-1" },
       commandId: "pay",
       expectedVisitId: "visit:6",
+      userId: demoUserId,
       occurredAt,
     },
     {
@@ -293,6 +322,7 @@ test("runs and replays a second four-step workflow with different IDs using the 
       input: {},
       commandId: "confirm",
       expectedVisitId: "visit:7",
+      userId: demoUserId,
       occurredAt,
     },
   ];

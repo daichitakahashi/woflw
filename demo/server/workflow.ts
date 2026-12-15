@@ -6,7 +6,7 @@ import {
 import type { RuntimeCommand, WorkflowState } from "../../src/workflow.ts";
 import { executeEffect } from "../../src/workflow.ts";
 import type { StartPayload } from "../shared/types.ts";
-import { getDefinition } from "./definition.ts";
+import { demoAuthorization, getDefinition } from "./definition.ts";
 import { runWorkflow } from "./runner.ts";
 import { publishState, recordCommand } from "./store.ts";
 
@@ -15,6 +15,7 @@ export class SealRequestWorkflow extends WorkflowEntrypoint<Env, StartPayload> {
     const definition = getDefinition(event.payload.initialState.workflowName);
     if (!definition) throw new Error("Unknown workflow");
     return runWorkflow(definition, event.payload, {
+      ...demoAuthorization,
       doEffect: (name, callback) =>
         step.do(
           name,

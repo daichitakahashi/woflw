@@ -115,7 +115,12 @@ for (const scenario of scenarios) {
     }
     throw new Error("Command receipt was not persisted");
   }
-  await command({ type: "complete", stepId: scenario.steps[1], input: {} });
+  await command({
+    type: "complete",
+    stepId: scenario.steps[1],
+    input: {},
+    userId: "client-supplied@example.com",
+  });
   await command({
     type: "return",
     target: scenario.steps[0],
@@ -167,6 +172,9 @@ for (const scenario of scenarios) {
     "入力内容を修正してください",
   );
   assert.ok(instance.state.history.every((item) => item.occurredAt));
+  for (const event of instance.state.history) {
+    assert.equal(event.userId, "demo@example.com");
+  }
   assert.deepEqual(
     (await request<InstanceDetail>(`/instances/${id}`)).state,
     instance.state,

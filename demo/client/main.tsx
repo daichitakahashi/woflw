@@ -198,6 +198,7 @@ function Timeline({
               <time dateTime={event.occurredAt}>{date(event.occurredAt)}</time>
             </div>
             <span className="visit-tag">{event.from.visitId}</span>
+            <span className="visit-tag">操作ユーザー {event.userId}</span>
             {event.type === "return" && event.reason && (
               <p className="return-reason">{event.reason}</p>
             )}

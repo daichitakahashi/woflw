@@ -1,8 +1,22 @@
-import type { Json, RuntimeDefinition } from "../../src/workflow.ts";
+import type {
+  Json,
+  RuntimeDefinition,
+  TransitionOptions,
+} from "../../src/workflow.ts";
 import {
   expenseRequest as expense,
   sealRequest as seal,
 } from "../shared/schema.ts";
+
+export const demoUserId = "demo@example.com";
+const demoMembers = new Map([
+  ["seal-requesters", new Set([demoUserId])],
+  ["seal-approvers", new Set([demoUserId])],
+]);
+export const demoAuthorization = {
+  authorize: ({ userId, assignee }) =>
+    demoMembers.get(assignee)?.has(userId) === true,
+} satisfies TransitionOptions;
 
 export type DemoContext = {
   record: (stepId: string, input: Json) => Promise<void>;

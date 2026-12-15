@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import { start, transition } from "../../src/workflow.ts";
 import type { StartPayload } from "../shared/types.ts";
-import { getDefinition } from "./definition.ts";
+import { demoAuthorization, demoUserId, getDefinition } from "./definition.ts";
 import { listInstances, readEffects, readInstance } from "./store.ts";
 
 export { SealRequestWorkflow } from "./workflow.ts";
@@ -45,10 +45,14 @@ export default {
         const definition = getDefinition(parsed.output.workflowName);
         if (!definition)
           return json({ error: "ワークフローが見つかりません" }, 400);
-        const result = start(definition, parsed.output.input, {
-          commandId: crypto.randomUUID(),
-          occurredAt,
-        });
+        const result = start(
+          definition,
+          parsed.output.input,
+          { commandId: crypto.randomUUID(), occurredAt, userId: demoUserId },
+          demoAuthorization,
+        );
+        if (result.type === "rejected" && result.reason === "forbidden")
+          return json({ error: "この操作を行う権限がありません" }, 403);
         if (result.type === "rejected")
           return json(
             {
@@ -115,12 +119,18 @@ export default {
           return json({ error: "操作リクエストが不正です" }, 400);
         const command = {
           ...parsed.output,
+          userId: demoUserId,
           occurredAt: new Date().toISOString(),
         };
         const definition = getDefinition(instance.state.workflowName);
         if (!definition)
           return json({ error: "ワークフローが見つかりません" }, 400);
-        const result = transition(definition, instance.state, command);
+        const result = transition(
+          definition,
+          instance.state,
+          command,
+          demoAuthorization,
+        );
         if (result.type === "rejected")
           return json(
             {
@@ -128,7 +138,7 @@ export default {
               reason: result.reason,
               issues: result.issues,
             },
-            409,
+            result.reason === "forbidden" ? 403 : 409,
           );
         await (await env.WORKFLOW.get(id)).sendEvent({
           type: "command",
