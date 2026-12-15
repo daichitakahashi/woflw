@@ -45,8 +45,12 @@ const reasonLabels: Record<string, string> = {
   duplicate_command: "この操作はすでに受け付けています。",
   effect_pending: "副作用を実行中です。完了するまでお待ちください。",
   invalid_input: "入力内容を確認してください。",
+  forbidden: "この操作を行う権限がありません。",
   workflow_completed: "このワークフローは完了しています。",
 };
+const nodeDemo = import.meta.env.VITE_DEMO_RUNTIME === "node";
+const runtimeName = nodeDemo ? "Node.js" : "Cloudflare Workflows";
+const storageName = nodeDemo ? "SQLite" : "D1";
 async function api<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(
     `/api${path}`,
@@ -397,7 +401,7 @@ function WorkflowForm({
             />
             <span>
               初回の副作用を一度だけ失敗させる
-              <small>Workflows の自動再試行を確認できます</small>
+              <small>{runtimeName} での自動再試行を確認できます</small>
             </span>
           </label>
         )}
@@ -571,11 +575,11 @@ function App() {
     else url.searchParams.delete("instance");
     history.replaceState(null, "", url);
   }
-  async function send(command: unknown) {
+  async function send(command: object) {
     if (!selectedId) return;
     const result = await api<{ commandId: string }>(
-      `/instances/${selectedId}/commands`,
-      command,
+      nodeDemo ? "/commands" : `/instances/${selectedId}/commands`,
+      nodeDemo ? { ...command, instanceId: selectedId } : command,
     );
     for (let attempt = 0; attempt < 60; attempt++) {
       const receipt = await api<{ type: string; reason?: string }>(
@@ -651,7 +655,7 @@ function App() {
         <div className="environment">
           <span className="live-dot" />
           ローカル環境<span className="env-divider">/</span>
-          <span>Cloudflare Workflows</span>
+          <span>{runtimeName}</span>
         </div>
       </header>
       <div className="shell">
@@ -725,7 +729,8 @@ function App() {
           <div className="sidebar-footer">
             <Icon name="code" size={17} />
             <div>
-              Valibot × Workflows<span>検証から実行まで、ひとつの定義で。</span>
+              Valibot × {nodeDemo ? "Node.js" : "Workflows"}
+              <span>検証から実行まで、ひとつの定義で。</span>
             </div>
           </div>
         </aside>
@@ -836,7 +841,9 @@ function App() {
                   </p>
                   <span className="processing-detail">
                     <Icon name="code" size={15} />
-                    step.do("{view.pendingEffects[0].id}")
+                    {nodeDemo
+                      ? view.pendingEffects[0].id
+                      : `step.do("${view.pendingEffects[0].id}")`}
                   </span>
                   <p className="muted-small">
                     失敗した処理は同じ ID で自動再試行されます。
@@ -917,7 +924,9 @@ function App() {
               ) : tab === "effects" ? (
                 <div className="effects-list">
                   <p className="tab-description">
-                    実際の step.do() 内で実行した処理です。
+                    {nodeDemo
+                      ? "バックグラウンド処理が SQLite に保存した実行記録です。"
+                      : "実際の step.do() 内で実行した処理です。"}
                     <br />
                     同じ副作用 ID の記録は一度だけ保存されます。
                   </p>
@@ -964,8 +973,10 @@ function App() {
                   </div>
                   <p className="tab-description">
                     {dataTab === "state"
-                      ? "D1 に保存された表示用の状態。再読み込み後も復元されます。"
-                      : "Worker が入力を受理し、WORKFLOW.create() に渡した開始状態です。"}
+                      ? `${storageName} に保存した状態です。再読み込み後も復元されます。`
+                      : nodeDemo
+                        ? "HTTP サーバーが初回入力を受理して SQLite に保存した状態です。"
+                        : "Worker が入力を受理し、WORKFLOW.create() に渡した開始状態です。"}
                   </p>
                   <pre>
                     {JSON.stringify(
@@ -986,19 +997,21 @@ function App() {
           <div className="architecture">
             <div>
               <span className="architecture-number">01</span>
-              <strong>Worker</strong>
+              <strong>{nodeDemo ? "HTTP サーバー" : "Worker"}</strong>
               <span>入力を検証・受理</span>
             </div>
             <Icon name="arrow" size={16} />
             <div>
               <span className="architecture-number">02</span>
-              <strong>Workflows</strong>
-              <span>副作用を実行・入力を待機</span>
+              <strong>{nodeDemo ? "バックグラウンド処理" : "Workflows"}</strong>
+              <span>
+                {nodeDemo ? "副作用を実行・再試行" : "副作用を実行・入力を待機"}
+              </span>
             </div>
             <Icon name="arrow" size={16} />
             <div>
               <span className="architecture-number">03</span>
-              <strong>D1</strong>
+              <strong>{storageName}</strong>
               <span>状態と履歴を保存</span>
             </div>
             <span className="architecture-note">

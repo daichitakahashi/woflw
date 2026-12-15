@@ -11,6 +11,9 @@
     "dev": "pnpm demo:db && vite --config demo/vite.config.ts",
     "demo:db": "wrangler d1 migrations apply woflw-demo --local",
     "build": "vite build --config demo/vite.config.ts",
+    "web": "pnpm web:build && pnpm web:serve",
+    "web:build": "vite build --config demo/node/vite.config.ts",
+    "web:serve": "node demo/node/main.ts",
     "demo:types": "wrangler types demo/server/env.d.ts",
     "demo:smoke": "node scripts/smoke-demo.ts"
   },

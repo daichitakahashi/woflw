@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import type { InstanceDetail } from "../demo/shared/types.ts";
 
 const base = process.env.DEMO_URL ?? "http://127.0.0.1:5173";
+const nodeDemo = process.env.DEMO_RUNTIME === "node";
 async function request<T>(
   path: string,
   body?: unknown,
@@ -95,10 +96,16 @@ for (const scenario of scenarios) {
     instance.state.history[0]?.occurredAt,
     instance.initialState.history[0]?.occurredAt,
   );
+  async function sendCommand(body: object, expectedStatus: number) {
+    return request(
+      nodeDemo ? "/commands" : `/instances/${id}/commands`,
+      nodeDemo ? { ...body, instanceId: id } : body,
+      expectedStatus,
+    );
+  }
   async function command(body: object) {
     const commandId = crypto.randomUUID();
-    await request(
-      `/instances/${id}/commands`,
+    await sendCommand(
       { ...body, commandId, expectedVisitId: instance.state.currentVisitId },
       202,
     );
@@ -137,8 +144,7 @@ for (const scenario of scenarios) {
     (item) => item.state.visits.at(-1)?.stepId === scenario.steps[1],
   );
   await command({ type: "complete", stepId: scenario.steps[1], input: {} });
-  await request(
-    `/instances/${id}/commands`,
+  await sendCommand(
     {
       type: "complete",
       stepId: scenario.steps[1],
@@ -166,6 +172,15 @@ for (const scenario of scenarios) {
       item.state.status === "completed" && item.runtimeStatus === "complete",
   );
   assert.equal(instance.effects.length, 3);
+  const finalEffect = instance.effects.find(
+    (item) => item.stepId === scenario.steps[2],
+  );
+  assert.deepEqual(
+    finalEffect?.input,
+    scenario.name === "seal-request"
+      ? { ...scenario.finalInput, destination: "修正後のサンプル" }
+      : { ...scenario.finalInput, amount: 3000 },
+  );
   assert.equal(instance.state.visits.length, scenario.steps.length + 3);
   assert.equal(
     instance.state.history.find((item) => item.type === "return")?.reason,
@@ -180,6 +195,6 @@ for (const scenario of scenarios) {
     instance.state,
   );
   console.log(
-    `✓ ${scenario.name}: 初回検証・副作用再試行・承認・差戻し・再申請・完了・D1 復元: ${base}/?instance=${id}`,
+    `✓ ${scenario.name}: 初回検証・副作用再試行・承認・差戻し・再申請・完了・${nodeDemo ? "SQLite" : "D1"} 復元: ${base}/?instance=${id}`,
   );
 }

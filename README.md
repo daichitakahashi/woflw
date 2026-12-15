@@ -163,7 +163,31 @@ UI はこれを参照して画面を組み立てます。
 | `executeEffect` / `effectSucceeded` | 副作用を実行し、その成功を状態に反映する |
 | `inspect` / `getHistory` | 操作情報・履歴を取得する |
 
-## ローカルデモ
+## Node.js の Web アプリ
+
+Node.js 24 と SQLite で起動します。
+
+```sh
+pnpm install
+pnpm web
+```
+
+[http://127.0.0.1:4173/](http://127.0.0.1:4173/) で、捺印申請と経費精算を開始できます。状態と履歴は `.woflw/web.sqlite` に保存され、サーバーを再起動しても続きから操作できます。ポートは `WOFLW_WEB_PORT`、DB ファイルは `WOFLW_WEB_DB` で変更できます。
+
+| HTTP API | リクエストと処理 |
+| --- | --- |
+| `POST /api/instances` | `{ workflowName, input }` を送ります。サーバーが `start` で初回入力を受理し、保存した状態と実行 ID `id` を返します。 |
+| `POST /api/commands` | `{ instanceId, commandId, expectedVisitId, input }` を送ります。サーバーが保存済みの状態を読み込み、現在の訪問に `transition` を適用します。 |
+| `POST /api/commands` で差戻し | `{ instanceId, commandId, expectedVisitId, type: "return", target, reason }` を送ります。`target` は差戻し先のステップ ID です。 |
+| `GET /api/instances/:id` | 現在の状態、初回入力を受理した時点の状態、副作用の実行記録を取得できます。 |
+
+`commandId` は操作ごとの UUID、`expectedVisitId` は画面に表示された訪問の ID です。受理済みの入力や履歴は、保存済み状態から復元するので再送は不要です。サーバーは固定のユーザー `demo@example.com` を操作に付与します。状態を更新する際は SQLite のリビジョンを照合し、同じ訪問に対する同時送信で一方が他方を上書きするのを防ぎます。
+
+副作用は入力受理後に SQLite から処理待ち状態を読み込み、バックグラウンドで実行します。捺印の完了時には最新の申請の提出先、経費の支払時には最新の経費申請の金額を `inputs.latest()` で取得します。デモの副作用は SQLite 内の記録で、成功時の状態更新と一緒に書き込みます。失敗時の試行回数と次の再試行時刻も保存します。外部サービスへの副作用を追加する場合は `effect.id` を使った重複対策を接続先に実装します。
+
+動作中の Node.js 版は `DEMO_RUNTIME=node DEMO_URL=http://127.0.0.1:4173 pnpm demo:smoke` で検証できます。
+
+## Cloudflare Workflows のローカルデモ
 
 ```sh
 pnpm install

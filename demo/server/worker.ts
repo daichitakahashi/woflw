@@ -1,32 +1,12 @@
 import * as v from "valibot";
 import { start, transition } from "../../src/workflow.ts";
+import { commandSchema, startSchema } from "../shared/requests.ts";
 import type { StartPayload } from "../shared/types.ts";
 import { demoAuthorization, demoUserId, getDefinition } from "./definition.ts";
 import { listInstances, readEffects, readInstance } from "./store.ts";
 
 export { SealRequestWorkflow } from "./workflow.ts";
 
-const startSchema = v.object({
-  workflowName: v.string(),
-  input: v.unknown(),
-  failFirstEffect: v.optional(v.boolean(), false),
-});
-const commandSchema = v.variant("type", [
-  v.object({
-    type: v.literal("complete"),
-    commandId: v.pipe(v.string(), v.uuid()),
-    expectedVisitId: v.string(),
-    stepId: v.string(),
-    input: v.unknown(),
-  }),
-  v.object({
-    type: v.literal("return"),
-    commandId: v.pipe(v.string(), v.uuid()),
-    expectedVisitId: v.string(),
-    target: v.string(),
-    reason: v.optional(v.string()),
-  }),
-]);
 const json = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
