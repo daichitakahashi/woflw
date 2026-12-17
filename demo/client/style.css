@@ -568,7 +568,9 @@ select:focus {
   border-color: #a69bde;
   box-shadow: 0 0 0 3px #7465cb12;
 }
-input[aria-invalid="true"] {
+input[aria-invalid="true"],
+select[aria-invalid="true"],
+textarea[aria-invalid="true"] {
   border-color: #d98080;
 }
 .field-hint,

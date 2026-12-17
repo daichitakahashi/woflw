@@ -78,7 +78,6 @@ export const expenseRequest = workflow(({ step }) => ({
           },
           amount: {
             label: "金額（円）",
-            type: "number",
             placeholder: "例：3200",
             example: 3200,
           },

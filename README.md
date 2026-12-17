@@ -150,6 +150,58 @@ UI はこれを参照して画面を組み立てます。
 状態や取得結果は判別共用体です。`status` や `type` で分岐すると、その種類に対応するデータの型が確定します。
 例えば `complete` の履歴には入力が必ずあり、`return` の履歴には差戻し先が必ずあります。
 
+## React の入力 UI
+
+`woflw/react` の `workflowInputs(step, options)` は、描画用の `key`、フィールド情報 `field`、入力欄を生成する関数 `Component` を項目ごとに返します。
+`step` には `definition.steps[stepId]` または `inspect` が返す入力待ちの `current` を使えます。
+`map` で `field` を参照しながら、入力欄の前後に区切り線やラッパーを追加できます。
+入力欄を描画するには `Component()` を呼び出します。登録された入力コンポーネントが描画されるので、入力値の更新時もコンポーネントの型が維持されます。ステップの入力全体を表す項目では `field.key` が `null` になり、描画用の `key` には文字列が入ります。
+
+```tsx
+import { useState } from "react";
+import {
+  type FormStep,
+  getInputFields,
+  type InputRegistry,
+  workflowInputs,
+} from "woflw/react";
+
+const registry = {
+  components: {
+    string: MyTextInput,
+    date: MyDateInput,
+    textarea: MyTextarea,
+  },
+  fallback: MyFallbackInput,
+} satisfies InputRegistry;
+
+function StepFields({ step }: { step: FormStep }) {
+  const [value, setValue] = useState<unknown>(() =>
+    getInputFields(step)[0]?.key === null ? undefined : {},
+  );
+  return workflowInputs(step, { registry, value, onChange: setValue }).map(
+    ({ key, field, Component }, i) => (
+      <div key={key} data-input-type={field.type}>
+        {i > 0 && <hr />}
+        {Component()}
+      </div>
+    ),
+  );
+}
+```
+
+`v.object` と `v.strictObject` は、`form` の指定がない項目も含めてフィールドごとに描画します。
+対応表は、登録済みの `form` の `type`、元のスキーマ型、`v.optional` などを外した内側のスキーマ型の順に参照します。
+たとえば `v.pipe(v.string(), v.trim())` には `string` が使われます。該当する登録がなければ `fallback` を使います。
+単一値、配列、ユニオン、可変キーのオブジェクトなどは、スキーマと値をまとめて対応するコンポーネントに渡します。
+入力値の初期化や履歴の表示には、フィールド情報だけを返す `getInputFields(step)` を使えます。
+
+各コンポーネントは `InputComponentProps` の `field`、`value`、`onChange` を使います。
+`onChange` には Valibot の変換前の値を渡します。たとえば `v.date()` のコンポーネントは `Date` を渡します。
+`onClear()` はオブジェクトのキーを削除するため、任意項目を省略するときに使えます。
+検証と提出は呼び出し側で行います。`workflowInputs` のオプション `issues` に Valibot の検証結果を渡すと、各フィールドに対応するエラーがコンポーネントに届きます。
+ワークフローの状態に保存する値は、Valibot の変換後に JSON で表現できる必要があります。
+
 ## API の入口
 
 | API | 役割 |
@@ -162,6 +214,7 @@ UI はこれを参照して画面を組み立てます。
 | `transition` | コマンドを検証し、状態を遷移させる |
 | `executeEffect` / `effectSucceeded` | 副作用を実行し、その成功を状態に反映する |
 | `inspect` / `getHistory` | 操作情報・履歴を取得する |
+| `workflowInputs` / `getInputFields` | ステップの入力定義から UI を組み立てる（`woflw/react`） |
 
 ## Node.js の Web アプリ
 

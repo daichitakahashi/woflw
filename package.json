@@ -39,5 +39,8 @@
   },
   "type": "module",
   "private": true,
-  "exports": "./src/workflow.ts"
+  "exports": {
+    ".": "./src/workflow.ts",
+    "./react": "./src/react.ts"
+  }
 }
