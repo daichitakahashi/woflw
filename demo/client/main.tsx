@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import * as v from "valibot";
+import { getInputFields, workflowInputs } from "woflw/react";
 import type {
   Json,
   WorkflowDescription,
@@ -9,6 +10,7 @@ import type {
 import { getHistory, initialState, inspect } from "../../src/workflow.ts";
 import { getWorkflow, workflows } from "../shared/schema.ts";
 import type { InstanceDetail, InstanceSummary } from "../shared/types.ts";
+import { inputRegistry } from "./inputs.tsx";
 import "./style.css";
 
 const fallbackWorkflow = (() => {
@@ -86,12 +88,21 @@ function InputValues({
   stepId: string;
   input: Json;
 }) {
-  if (!input || typeof input !== "object") return <span>{String(input)}</span>;
+  if (input === null || typeof input !== "object" || Array.isArray(input))
+    return (
+      <span>
+        {Array.isArray(input) ? JSON.stringify(input) : String(input)}
+      </span>
+    );
+  const step = definition.steps[stepId];
+  const labels = new Map(
+    step && getInputFields(step).map(({ key, label }) => [key, label]),
+  );
   return (
     <>
       {Object.entries(input).map(([key, value]) => (
         <div key={key}>
-          <span>{definition.steps[stepId]?.form[key]?.label ?? key}</span>
+          <span>{labels.get(key) ?? key}</span>
           <b>
             {typeof value === "object" ? JSON.stringify(value) : String(value)}
           </b>
@@ -238,65 +249,75 @@ function WorkflowForm({
   view: View;
   isNew: boolean;
   busy: boolean;
-  onSubmit: (input: Record<string, Json>, failFirst: boolean) => Promise<void>;
+  onSubmit: (input: unknown, failFirst: boolean) => Promise<void>;
   onReturn: (target: string, reason: string) => Promise<void>;
 }) {
   const current = view.current;
-  const previous = view.latestInputs.find(
-    (item) => item.stepId === current?.stepId,
-  )?.input;
-  const [fields, setFields] = useState<Record<string, string>>(() =>
-    previous && typeof previous === "object"
-      ? Object.fromEntries(
-          Object.entries(previous).map(([key, value]) => [key, String(value)]),
+  const [input, setInput] = useState<unknown>(() => {
+    const fields = getInputFields(current);
+    const previous = view.latestInputs.find(
+      (item) => item.stepId === current.stepId,
+    )?.input;
+    if (fields[0]?.key === null) return previous;
+    return Object.fromEntries(
+      fields.flatMap(({ key, metadata, required, type }) => {
+        if (key === null) return [];
+        if (
+          previous &&
+          typeof previous === "object" &&
+          !Array.isArray(previous) &&
+          Object.hasOwn(previous, key)
         )
-      : {},
-  );
-  const [errors, setErrors] = useState<Record<string, string>>({});
+          return [[key, previous[key]]];
+        const control = metadata?.type ?? type;
+        return required && ["string", "text", "textarea"].includes(control)
+          ? [[key, ""]]
+          : [];
+      }),
+    );
+  });
+  const [issues, setIssues] = useState<readonly v.BaseIssue<unknown>[]>([]);
   const [failFirst, setFailFirst] = useState(false);
   const [returning, setReturning] = useState(false);
   const [target, setTarget] = useState(
     view.availableActions.returnTo[0]?.stepId ?? "",
   );
   const [reason, setReason] = useState("");
-  async function submit(event: React.FormEvent) {
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const input = Object.fromEntries(
-      Object.entries(current.form).flatMap(([key, field]) => {
-        const value = fields[key] ?? "";
-        if (field.required === false && value === "") return [];
-        return [
-          [
-            key,
-            field.type === "number" && value.trim() !== ""
-              ? Number(value)
-              : value,
-          ],
-        ];
-      }),
-    );
+    if (!event.currentTarget.reportValidity()) return;
     const result = v.safeParse(current.input, input);
     if (!result.success) {
-      const issues: Record<string, string> = {};
-      for (const issue of result.issues) {
-        const key = issue.path?.[0]?.key;
-        if (typeof key === "string") issues[key] = issue.message;
-      }
-      setErrors(issues);
+      setIssues(result.issues);
       return;
     }
-    setErrors({});
+    setIssues([]);
     // Send original schema INPUT; the server performs the authoritative transformation.
     await onSubmit(input, failFirst);
   }
+  const inputs = workflowInputs(current, {
+    registry: inputRegistry,
+    value: input,
+    onChange: setInput,
+    issues,
+    disabled: busy,
+  });
+  const formIssues = issues.filter(
+    (issue) =>
+      !inputs.some(
+        ({ field: { key } }) => key === null || issue.path?.[0]?.key === key,
+      ),
+  );
+  const examples = inputs.flatMap(({ field: { key, metadata } }) =>
+    key !== null && metadata?.example !== undefined
+      ? [[key, metadata.example] as const]
+      : [],
+  );
   return (
     <>
       <div className="form-heading">
         <div className="form-icon">
-          <Icon
-            name={Object.keys(current.form).length ? "file" : "check"}
-            size={22}
-          />
+          <Icon name={inputs.length ? "file" : "check"} size={22} />
         </div>
         <div>
           <h2>{isNew ? `新しい${definition.title}` : current.title}</h2>
@@ -310,9 +331,10 @@ function WorkflowForm({
         .filter(
           (item) =>
             item.stepId !== current.stepId &&
-            typeof item.input === "object" &&
-            item.input !== null &&
-            Object.keys(item.input).length > 0,
+            (item.input === null ||
+              typeof item.input !== "object" ||
+              Array.isArray(item.input) ||
+              Object.keys(item.input).length > 0),
         )
         .map((item) => (
           <div className="request-summary" key={item.stepId}>
@@ -327,65 +349,23 @@ function WorkflowForm({
           </div>
         ))}
       <form onSubmit={(event) => void submit(event)} noValidate>
-        {Object.entries(current.form).map(([key, field]) => (
-          <div className="field" key={key}>
-            <label htmlFor={key}>
-              {field.label}
-              <span
-                className={field.required === false ? "optional" : "required"}
-              >
-                {field.required === false ? "任意" : "必須"}
-              </span>
-            </label>
-            {field.type === "textarea" ? (
-              <textarea
-                id={key}
-                value={fields[key] ?? ""}
-                onChange={(event) =>
-                  setFields({ ...fields, [key]: event.target.value })
-                }
-                placeholder={field.placeholder}
-                aria-invalid={!!errors[key]}
-                aria-describedby={`${key}-hint`}
-                disabled={busy}
-                rows={3}
-              />
-            ) : (
-              <input
-                id={key}
-                type={field.type ?? "text"}
-                value={fields[key] ?? ""}
-                onChange={(event) =>
-                  setFields({ ...fields, [key]: event.target.value })
-                }
-                placeholder={field.placeholder}
-                aria-invalid={!!errors[key]}
-                aria-describedby={`${key}-hint`}
-                disabled={busy}
-              />
-            )}
-            <p
-              id={`${key}-hint`}
-              className={errors[key] ? "field-error" : "field-hint"}
-            >
-              {errors[key] ?? field.description}
-            </p>
-          </div>
-        ))}
-        {Object.keys(current.form).length > 0 && (
+        {inputs.map(({ Component }) => Component())}
+        {formIssues.length > 0 && (
+          <p className="field-error" role="alert">
+            {formIssues.map((issue) => issue.message).join("、")}
+          </p>
+        )}
+        {examples.length > 0 && (
           <button
             type="button"
             className="sample-button"
+            disabled={busy}
             onClick={() => {
-              setFields(
-                Object.fromEntries(
-                  Object.entries(current.form).map(([key, field]) => [
-                    key,
-                    String(field.example ?? ""),
-                  ]),
-                ),
-              );
-              setErrors({});
+              setInput({
+                ...(input as Record<string, unknown>),
+                ...Object.fromEntries(examples),
+              });
+              setIssues([]);
             }}
           >
             サンプルデータを入力
@@ -610,7 +590,7 @@ function App() {
       setBusy(false);
     }
   }
-  async function submit(input: Record<string, Json>, failFirstEffect: boolean) {
+  async function submit(input: unknown, failFirstEffect: boolean) {
     await perform(async () => {
       if (!selectedId) {
         const result = await api<{ id: string }>("/instances", {
@@ -684,7 +664,7 @@ function App() {
             </button>
           ))}
           <div className="runs-heading">
-            <span className="section-label">申請一覧</span>
+            <span className="section-label">実行一覧</span>
             <span>{visibleInstances.length}</span>
           </div>
           <button
@@ -694,12 +674,12 @@ function App() {
             disabled={busy}
           >
             <Icon name="plus" size={16} />
-            新しい申請
+            新しく実行
           </button>
           <div className="run-list">
             {visibleInstances.length === 0 && (
               <p className="no-runs">
-                開始した申請が
+                開始したワークフローが
                 <br />
                 ここに表示されます。
               </p>
@@ -802,13 +782,13 @@ function App() {
                     {status.text}
                   </span>
                 ) : (
-                  <span className="badge neutral">新規申請</span>
+                  <span className="badge neutral">新規実行</span>
                 )}
               </div>
               {selectedId && !detail ? (
                 <div className="loading">
                   <span className="spinner" />
-                  申請を読み込んでいます
+                  実行情報を読み込んでいます
                 </div>
               ) : view.status === "completed" ? (
                 <div className="completed-view">
@@ -826,7 +806,7 @@ function App() {
                     type="button"
                     onClick={() => select(definition.name)}
                   >
-                    新しい申請を作成
+                    新しく実行
                     <Icon name="plus" size={17} />
                   </button>
                 </div>
@@ -904,9 +884,9 @@ function App() {
                   <div className="empty-icon">
                     <Icon name="clock" size={27} />
                   </div>
-                  <h3>ここに、申請の歩みが残ります</h3>
+                  <h3>実行履歴がここに表示されます</h3>
                   <p>
-                    ワークフローを開始すると、入力や承認、
+                    ワークフローを開始すると、各ステップの入力や
                     <br />
                     差戻しの履歴が日時とともに表示されます。
                   </p>
@@ -1020,9 +1000,7 @@ function App() {
           </div>
           <footer className="page-footer">
             <span>woflw playground</span>
-            <span>
-              副作用はデモ用の実行記録です。外部への支払・ファイル保存は行いません。
-            </span>
+            <span>副作用はデモ用の実行記録として保存されます。</span>
           </footer>
         </main>
       </div>
