@@ -30,12 +30,14 @@ export const expense = workflow(({ step }) => ({
   },
 }));
 
+export type RequestInput = v.InferInput<typeof expense.steps.request.input>;
 export type ExpenseAction = {
   commandId: string;
   visitId: string;
 } & (
-  | { action: "submit"; stepId: string; input: unknown }
-  | { action: "return"; targetStepId: string; reason?: string }
+  | { action: "submit"; stepId: "request"; input: RequestInput }
+  | { action: "submit"; stepId: "approve"; input: v.InferInput<typeof expense.steps.approve.input> }
+  | { action: "return"; targetStepId: "request"; reason?: string }
 );
 ```
 
@@ -45,7 +47,7 @@ export type ExpenseAction = {
 
 `withHandlers<Context>` で、`effect: true` のステップに実行ハンドラーを登録します。ハンドラーには現在の入力 `input`、完了済みステップの入力を参照する `inputs`、アプリが渡す依存関係 `context` が渡ります。
 
-`ExpenseAction` はこのアプリのリクエスト型です。サーバーで `transition` の第3引数に渡す `RuntimeCommand` を組み立てます。TypeScript がコマンドの必須項目と型を確認します。提出内容の `input` はステップごとに異なるため、実行時に対象ステップのスキーマで検証します。[公開型と検証の実装](src/workflow.ts)
+`ExpenseAction` はこのアプリのリクエスト型です。サーバーでは `definition.complete` と `definition.return` でコマンドを組み立てます。`transition` の第3引数は `Command<typeof definition>` で、ステップ ID と入力の組み合わせを型検査します。[公開型と検証の実装](src/workflow.ts)
 
 ```ts
 // expense.server.ts
@@ -55,10 +57,10 @@ import {
   inspect,
   start,
   transition,
-  type RuntimeCommand,
+  type EffectSuccess,
   type WorkflowState,
 } from "woflw";
-import { expense, type ExpenseAction } from "./expense.ts";
+import { expense, type ExpenseAction, type RequestInput } from "./expense.ts";
 
 type Context = { recordApproval: (amount: number) => Promise<void> };
 
@@ -70,7 +72,7 @@ const definition = expense.withHandlers<Context>({
   },
 });
 
-export function startExpense(input: unknown, userId: string) {
+export function startExpense(input: RequestInput, userId: string) {
   return start(definition, input, {
     userId,
     commandId: crypto.randomUUID(),
@@ -89,14 +91,11 @@ export function submitExpense(
     userId,
     occurredAt: new Date().toISOString(),
   };
-  const command: RuntimeCommand = request.action === "submit"
-    ? { ...metadata, type: "complete", stepId: request.stepId, input: request.input }
-    : {
-        ...metadata,
-        type: "return",
-        target: request.targetStepId,
-        ...(request.reason === undefined ? {} : { reason: request.reason }),
-      };
+  const command = request.action === "return"
+    ? definition.return(request.targetStepId, metadata, request.reason)
+    : request.stepId === "request"
+      ? definition.complete("request", request.input, metadata)
+      : definition.complete("approve", request.input, metadata);
   return transition(definition, state, command);
 }
 
@@ -106,13 +105,14 @@ export async function runPendingApproval(state: WorkflowState, context: Context)
 
   const [effect] = view.pendingEffects;
   await executeEffect(definition, state, context);
-  return effectSucceeded(definition, state, {
+  const notification: EffectSuccess = {
     type: "effect_succeeded",
     effectId: effect.id,
     expectedVisitId: effect.visitId,
     commandId: crypto.randomUUID(),
     occurredAt: new Date().toISOString(),
-  });
+  };
+  return effectSucceeded(definition, state, notification);
 }
 ```
 
@@ -120,7 +120,19 @@ export async function runPendingApproval(state: WorkflowState, context: Context)
 2. 承認・差戻しでは、HTTP リクエストが `ExpenseAction` の形式か確認し、インスタンス ID で保存済み状態を読み込んで `submitExpense` を呼びます。受理したら状態を保存して返し、拒否されたら `reason` と、入力エラーの場合は `issues` を返します。
 3. 承認の受理後、保存済みの `awaiting_effect` 状態を `runPendingApproval` に渡し、成功時の状態を保存します。ハンドラーが失敗した場合は同じ待機状態から再試行できます。外部処理の重複を防ぐキーには、インスタンス ID と `effect.id` の組み合わせを使えます。
 
-コード内でステップと入力型が決まっている場合は、`definition.complete("approve", {}, metadata)` や `definition.return("request", metadata)` で型付きのコマンドを作れます。
+`effectSucceeded` の第3引数は `EffectSuccess` です。次の **5項目すべてが必須** です。`userId` は副作用を発生させた提出の履歴から取得します。
+
+| 項目 | 渡す値 |
+| --- | --- |
+| `type` | 固定値 `"effect_succeeded"` |
+| `effectId` | 成功した副作用の `effect.id` |
+| `expectedVisitId` | その副作用の `effect.visitId` |
+| `commandId` | 成功通知の重複判定用 ID。提出時とは別の ID を発行する |
+| `occurredAt` | 通知時刻。UTC・ミリ秒付きの `new Date().toISOString()` 形式 |
+
+`start` の入力型は各ステップの変換前の入力型のユニオンです。オブジェクトのキー順は型から判定できないため、先頭ステップのスキーマとの一致は実行時に検証します。この例では `startExpense` の引数を `RequestInput` に絞っています。
+
+HTTP などで入力型が未確定の場合は、`startFromRuntime` と `transitionFromRuntime` を使えます。後者は `RuntimeCommand` を受け取り、ステップ ID と入力の対応を実行時に検証します。どちらも型付きの関数と同じ検証・認可を行います。
 
 担当者を制限する場合は `step` に `assignee` を指定し、`start` と `transition` の最後の引数に `{ authorize }` を渡します。担当を指定したステップでは、同期の `authorize` が `true` を返したユーザーに操作を許可します。
 
@@ -154,7 +166,7 @@ import { useState } from "react";
 import * as v from "valibot";
 import { initialState, inspect, type WorkflowState } from "woflw";
 import { workflowInputs, type InputComponentProps, type InputRegistry } from "woflw/react";
-import { expense, type ExpenseAction } from "./expense.ts";
+import { expense, type ExpenseAction, type RequestInput } from "./expense.ts";
 
 function AmountInput({ field, value, onChange, onClear, issues }: InputComponentProps) {
   return (
@@ -183,7 +195,7 @@ const registry = {
 
 type ExpenseFormProps = {
   state: WorkflowState | null;
-  onStart: (input: unknown) => void;
+  onStart: (input: RequestInput) => void;
   onCommand: (request: ExpenseAction) => void;
 };
 
@@ -219,10 +231,12 @@ function ExpenseVisitForm({ state, onStart, onCommand, view }: ExpenseFormProps 
         return;
       }
       setIssues([]);
-      if (state === null) onStart(input);
-      else onCommand({
-        ...requestMetadata(), action: "submit", stepId: current.stepId, input,
-      });
+      if (current.stepId === "request" && v.is(expense.steps.request.input, input)) {
+        if (state === null) onStart(input);
+        else onCommand({ ...requestMetadata(), action: "submit", stepId: "request", input });
+      } else if (current.stepId === "approve" && v.is(expense.steps.approve.input, input)) {
+        onCommand({ ...requestMetadata(), action: "submit", stepId: "approve", input });
+      }
     }}>
       <h2>{current.title}</h2>
       {current.stepId === "approve" && typeof amount === "number" && (
@@ -230,7 +244,7 @@ function ExpenseVisitForm({ state, onStart, onCommand, view }: ExpenseFormProps 
       )}
       {fields.map(({ Component }) => Component())}
       <button type="submit">{current.actionLabel}</button>
-      {view.availableActions.returnTo.map(({ stepId, title }) => (
+      {view.availableActions.returnTo.map(({ stepId, title }) => stepId === "request" && (
         <button key={stepId} type="button" onClick={() => onCommand({
           ...requestMetadata(), action: "return", targetStepId: stepId,
         })}>
@@ -308,6 +322,7 @@ function StepFields({ step }: { step: FormStep }) {
 | `start` | 初期化と初回入力の検証・受理をまとめて行う |
 | `definition.complete` / `definition.return` | 型安全にコマンドを生成する |
 | `transition` | コマンドを検証し、状態を遷移させる |
+| `startFromRuntime` / `transitionFromRuntime` | 未検証の入力や `RuntimeCommand` を受け付ける |
 | `getStartSchema` / `getTransitionSchema` | リクエストを事前検証するスキーマを取得する |
 | `executeEffect` / `effectSucceeded` | 副作用を実行し、その成功を状態に反映する |
 | `inspect` / `getHistory` | 操作情報・履歴を取得する |
@@ -326,8 +341,8 @@ pnpm web
 
 | HTTP API | リクエストと処理 |
 | --- | --- |
-| `POST /api/instances` | `{ workflowName, input }` を送ります。サーバーが `start` で初回入力を受理し、保存した状態と実行 ID `id` を返します。 |
-| `POST /api/commands` | `{ instanceId, commandId, expectedVisitId, input }` を送ります。サーバーが保存済みの状態を読み込み、現在の訪問に `transition` を適用します。 |
+| `POST /api/instances` | `{ workflowName, input }` を送ります。サーバーが `startFromRuntime` で初回入力を受理し、保存した状態と実行 ID `id` を返します。 |
+| `POST /api/commands` | `{ instanceId, commandId, expectedVisitId, input }` を送ります。サーバーが保存済みの状態を読み込み、現在の訪問に `transitionFromRuntime` を適用します。 |
 | `POST /api/commands` で差戻し | `{ instanceId, commandId, expectedVisitId, type: "return", target, reason }` を送ります。`target` は差戻し先のステップ ID です。 |
 | `GET /api/instances/:id` | 現在の状態、初回入力を受理した時点の状態、副作用の実行記録を取得できます。 |
 

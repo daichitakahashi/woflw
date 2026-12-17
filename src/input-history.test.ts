@@ -6,6 +6,7 @@ import {
   executeEffect,
   initialState,
   transition,
+  transitionFromRuntime,
   workflow,
 } from "./workflow.ts";
 
@@ -34,7 +35,7 @@ const metadata = (state: WorkflowState) => ({
 function submit(state: WorkflowState, input: unknown) {
   const visit = state.visits.at(-1);
   if (!visit) throw new Error("Missing visit");
-  const result = transition(declaration, state, {
+  const result = transitionFromRuntime(declaration, state, {
     ...metadata(state),
     type: "complete",
     stepId: visit.stepId,
@@ -44,10 +45,12 @@ function submit(state: WorkflowState, input: unknown) {
   return result.state;
 }
 function acknowledge(state: WorkflowState) {
+  const effect = state.visits.at(-1)?.effect;
+  if (!effect) throw new Error("Missing effect");
   const result = effectSucceeded(declaration, state, {
     ...metadata(state),
     type: "effect_succeeded",
-    effectId: state.visits.at(-1)?.effect?.id,
+    effectId: effect.id,
   });
   if (result.type !== "accepted") throw new Error(result.reason);
   return result.state;

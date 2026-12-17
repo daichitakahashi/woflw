@@ -3,6 +3,7 @@ import { assert, expect, test } from "vitest";
 import { sealRequest } from "../examples/seal-request.ts";
 import type {
   Effect,
+  EffectSuccess,
   RuntimeCommand,
   TransitionOptions,
   TransitionResult,
@@ -18,6 +19,7 @@ import {
   inspect,
   start,
   transition,
+  transitionFromRuntime,
   workflow,
 } from "./workflow.ts";
 
@@ -125,7 +127,7 @@ test("the transition schema validates input and commands for the current visit",
 
 function complete(state: WorkflowState, input: unknown) {
   return accepted(
-    transition(definition, state, {
+    transitionFromRuntime(definition, state, {
       ...meta(state),
       type: "complete",
       stepId: current(state).stepId,
@@ -147,7 +149,11 @@ function effectOf(result: ReturnType<typeof pending>): Effect {
   assert.ok(effect);
   return effect;
 }
-function notify(state: WorkflowState, effect: Effect, commandId?: string) {
+function notify(
+  state: WorkflowState,
+  effect: Effect,
+  commandId?: string,
+): EffectSuccess {
   return {
     ...meta(state, commandId),
     type: "effect_succeeded",
@@ -245,6 +251,7 @@ test("assignees use the caller's policy for starting, completing and returning",
       commandId: "review-effect",
       expectedVisitId: "visit:2",
       occurredAt,
+      // @ts-expect-error Exercise runtime handling of malformed notifications.
       userId: applicant,
     }),
   ).state;
@@ -277,10 +284,12 @@ test("invalid input is rejected without mutation and its command ID remains usab
     stepId: "request",
     input: {},
   } satisfies RuntimeCommand;
-  const result = transition(definition, state, command);
+  const result = transitionFromRuntime(definition, state, command);
   rejected(result, "invalid_input", state);
   if (result.type === "rejected") assert.ok(result.issues?.length);
-  accepted(transition(definition, state, { ...command, input: request }));
+  accepted(
+    transitionFromRuntime(definition, state, { ...command, input: request }),
+  );
 });
 
 test("a final step without a handler completes immediately", () => {
@@ -353,14 +362,22 @@ test("return rejects missing, current and future targets, including inherited pr
   const state = approval();
   for (const target of ["missing", "toString", "__proto__"]) {
     rejected(
-      transition(definition, state, { ...meta(state), type: "return", target }),
+      transitionFromRuntime(definition, state, {
+        ...meta(state),
+        type: "return",
+        target,
+      }),
       "unknown_step",
       state,
     );
   }
   for (const target of ["approval", "completion"]) {
     rejected(
-      transition(definition, state, { ...meta(state), type: "return", target }),
+      transitionFromRuntime(definition, state, {
+        ...meta(state),
+        type: "return",
+        target,
+      }),
       "not_past_step",
       state,
     );
@@ -381,7 +398,7 @@ test("old visits and mismatched step IDs are rejected", () => {
     state,
   );
   rejected(
-    transition(definition, state, {
+    transitionFromRuntime(definition, state, {
       ...meta(state),
       type: "complete",
       stepId: "completion",
@@ -398,7 +415,7 @@ test("accepted command IDs cannot be reused, even with changed payload or after 
   const after = accepted(transition(definition, before, command)).state;
   rejected(transition(definition, after, command), "duplicate_command", after);
   rejected(
-    transition(definition, after, {
+    transitionFromRuntime(definition, after, {
       ...command,
       ...meta(after, command.commandId),
       input: {},
@@ -428,7 +445,7 @@ test("effect plan holds the accepted input and blocks complete/return until succ
   assert.strictEqual(result.state.status, "running");
   assert.deepEqual(current(result.state).effect, effect);
   rejected(
-    transition(definition, result.state, {
+    transitionFromRuntime(definition, result.state, {
       ...meta(result.state),
       type: "complete",
       stepId: "completion",
@@ -649,13 +666,18 @@ test("runtime boundaries reject malformed commands and keep business/runtime cha
     { ...meta(state), type: "return", target: "request", reason: 1 },
     { ...meta(state), type: "effect_succeeded", effectId: "e" },
   ]) {
-    // @ts-expect-error Exercise runtime rejection for malformed commands.
-    rejected(transition(definition, state, command), "invalid_command", state);
+    rejected(
+      // @ts-expect-error Exercise runtime rejection for malformed commands.
+      transitionFromRuntime(definition, state, command),
+      "invalid_command",
+      state,
+    );
   }
   rejected(
     effectSucceeded(
       definition,
       state,
+      // @ts-expect-error Exercise runtime handling of malformed notifications.
       definition.complete("request", request, meta(state)),
     ),
     "invalid_command",
@@ -900,6 +922,7 @@ test.each([
     rejected(
       effectSucceeded(definition, result.state, {
         ...notify(result.state, effectOf(result)),
+        // @ts-expect-error Exercise runtime handling of malformed notifications.
         occurredAt: invalidTime,
       }),
       "invalid_command",

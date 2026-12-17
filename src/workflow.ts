@@ -208,15 +208,25 @@ export function initialState<C>(
   };
 }
 
-/** Runtime boundary for accepting the first input before creating an instance. */
-export function start<C>(
+/** Object keys have no static order. The first schema is checked at runtime. */
+export function start<D extends RuntimeDefinition<never>>(
+  definition: D,
+  input: CompleteCommand<NoInfer<D>>["input"],
+  metadata: Omit<Metadata, "expectedVisitId">,
+  options?: TransitionOptions,
+): TransitionResult {
+  return startFromRuntime(definition, input, metadata, options);
+}
+
+/** Validate untrusted input against the first step before creating an instance. */
+export function startFromRuntime<C>(
   definition: RuntimeDefinition<C>,
   input: unknown,
   metadata: Omit<Metadata, "expectedVisitId">,
   options?: TransitionOptions,
 ): TransitionResult {
   const state = initialState(definition);
-  return transition(
+  return transitionFromRuntime(
     definition,
     state,
     {
@@ -439,13 +449,23 @@ function accept<C>(
   };
 }
 
+/** Check the step and its input against the definition, then validate at runtime. */
+export function transition<D extends RuntimeDefinition<never>>(
+  definition: D,
+  state: WorkflowState,
+  command: Command<NoInfer<D>>,
+  options?: TransitionOptions,
+): TransitionResult {
+  return transitionFromRuntime(definition, state, command, options);
+}
+
 /**
  * Validates and applies a business command in the {@link RuntimeCommand} format.
  * Use `definition.complete(...)` or `definition.return(...)` to build typed
  * commands. Command metadata and step inputs are also checked at runtime.
  * Returns any planned effects for the caller to execute.
  */
-export function transition<C>(
+export function transitionFromRuntime<C>(
   definition: RuntimeDefinition<C>,
   state: WorkflowState,
   rawCommand: RuntimeCommand,
@@ -533,7 +553,7 @@ export function transition<C>(
 export function effectSucceeded<C>(
   definition: RuntimeDefinition<C>,
   state: WorkflowState,
-  notification: unknown,
+  notification: EffectSuccess,
 ): TransitionResult {
   const parsed = v.safeParse(successSchema, notification);
   if (!parsed.success) return reject(state, "invalid_command");

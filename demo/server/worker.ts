@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { start, transition } from "../../src/workflow.ts";
+import { startFromRuntime, transitionFromRuntime } from "../../src/workflow.ts";
 import { commandSchema, startSchema } from "../shared/requests.ts";
 import type { StartPayload } from "../shared/types.ts";
 import { demoAuthorization, demoUserId, getDefinition } from "./definition.ts";
@@ -25,7 +25,7 @@ export default {
         const definition = getDefinition(parsed.output.workflowName);
         if (!definition)
           return json({ error: "ワークフローが見つかりません" }, 400);
-        const result = start(
+        const result = startFromRuntime(
           definition,
           parsed.output.input,
           { commandId: crypto.randomUUID(), occurredAt, userId: demoUserId },
@@ -105,7 +105,7 @@ export default {
         const definition = getDefinition(instance.state.workflowName);
         if (!definition)
           return json({ error: "ワークフローが見つかりません" }, 400);
-        const result = transition(
+        const result = transitionFromRuntime(
           definition,
           instance.state,
           command,

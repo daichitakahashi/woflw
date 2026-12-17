@@ -13,7 +13,14 @@ import type {
   VisitReference,
   WorkflowState,
 } from "./workflow.ts";
-import { executeEffect, getHistory, workflow } from "./workflow.ts";
+import {
+  effectSucceeded,
+  executeEffect,
+  getHistory,
+  start,
+  transition,
+  workflow,
+} from "./workflow.ts";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -70,6 +77,41 @@ const transformed = workflow(({ step }) => ({
     void output;
   },
 });
+declare const state: WorkflowState;
+start(transformed, "raw string", metadata);
+// @ts-expect-error start takes schema input before transformation
+start(transformed, 42, metadata);
+transition(transformed, state, {
+  ...metadata,
+  type: "complete",
+  stepId: "transformed",
+  input: "raw",
+});
+transition(sealRequest, state, {
+  ...metadata,
+  type: "complete",
+  stepId: "completion",
+  // @ts-expect-error input must match the named step
+  input: {},
+});
+transition(sealRequest, state, {
+  ...metadata,
+  type: "return",
+  // @ts-expect-error return targets must exist
+  target: "missing",
+});
+effectSucceeded(transformed, state, {
+  ...withoutUserId,
+  type: "effect_succeeded",
+  effectId: "e",
+});
+// @ts-expect-error success notifications require an effect ID
+effectSucceeded(transformed, state, {
+  ...withoutUserId,
+  type: "effect_succeeded",
+});
+// @ts-expect-error success notifications require a discriminator
+effectSucceeded(transformed, state, { ...withoutUserId, effectId: "e" });
 transformed.complete("transformed", "raw string", metadata);
 // @ts-expect-error command accepts schema INPUT, not transformed output
 transformed.complete("transformed", 42, metadata);

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import * as v from "valibot";
 import type { RejectedTransition } from "../../src/workflow.ts";
-import { start, transition } from "../../src/workflow.ts";
+import { startFromRuntime, transitionFromRuntime } from "../../src/workflow.ts";
 import {
   demoAuthorization,
   demoUserId,
@@ -55,7 +55,7 @@ function startInstance(store: Store, body: unknown) {
   const definition = getDefinition(workflowName);
   if (!definition) return json({ error: "ワークフローが見つかりません" }, 400);
   const occurredAt = new Date().toISOString();
-  const result = start(
+  const result = startFromRuntime(
     definition,
     input,
     { commandId: randomUUID(), userId: demoUserId, occurredAt },
@@ -81,7 +81,12 @@ function submitCommand(
     userId: demoUserId,
     occurredAt: new Date().toISOString(),
   };
-  const result = transition(definition, item.state, command, demoAuthorization);
+  const result = transitionFromRuntime(
+    definition,
+    item.state,
+    command,
+    demoAuthorization,
+  );
   if (result.type === "rejected") return rejected(result, 409);
   if (!store.commit(item, result.state)) {
     return json({ reason: "stale_visit", error: "状態が更新されました" }, 409);
