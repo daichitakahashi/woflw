@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import type { RuntimeDefinition, Schema } from "./definition.ts";
 import { stepExecution } from "./execution.ts";
+import { inspect } from "./inspect.ts";
 
 export type Json =
   | null
@@ -184,14 +185,18 @@ export type TransitionResult =
     }
   | RejectedTransition;
 
+function firstStepId<C>(definition: RuntimeDefinition<C>): string {
+  const first = definition.order[0];
+  if (first === undefined) throw new Error("Workflow has no steps");
+  return first;
+}
+
 export function initialState<C>(
   definition: RuntimeDefinition<C>,
 ): Extract<WorkflowState, { status: "running" }> {
-  const first = definition.order[0];
-  if (first === undefined) throw new Error("Workflow has no steps");
   const visit: Visit = {
     id: "visit:1",
-    stepId: first,
+    stepId: firstStepId(definition),
     status: "awaiting_input",
   };
   return {
@@ -217,7 +222,7 @@ export function start<C>(
     {
       ...metadata,
       type: "complete",
-      stepId: definition.order[0],
+      stepId: firstStepId(definition),
       input,
       expectedVisitId: state.currentVisitId,
     },
@@ -237,28 +242,74 @@ const timestamp = v.pipe(
     );
   }, "Expected a valid UTC timestamp in YYYY-MM-DDTHH:mm:ss.sssZ format"),
 );
-const metadata = { commandId: id, expectedVisitId: id, occurredAt: timestamp };
+const metadata = { commandId: id, occurredAt: timestamp };
+const businessMetadata = { ...metadata, userId: id };
+const completeFields = {
+  ...businessMetadata,
+  expectedVisitId: id,
+  type: v.literal("complete"),
+  stepId: id,
+  input: v.unknown(),
+};
+const returnFields = {
+  ...businessMetadata,
+  expectedVisitId: id,
+  type: v.literal("return"),
+  target: id,
+  reason: v.optional(v.string()),
+};
 const commandSchema = v.variant("type", [
-  v.object({
-    ...metadata,
-    userId: id,
-    type: v.literal("complete"),
-    stepId: id,
-    input: v.unknown(),
-  }),
-  v.object({
-    ...metadata,
-    userId: id,
-    type: v.literal("return"),
-    target: id,
-    reason: v.optional(v.string()),
-  }),
+  v.object(completeFields),
+  v.object(returnFields),
 ]);
 const successSchema = v.object({
   ...metadata,
+  expectedVisitId: id,
   type: v.literal("effect_succeeded"),
   effectId: id,
 });
+
+/** Schema for the first step's input and the metadata passed to {@link start}. */
+export function getStartSchema<C>(definition: RuntimeDefinition<C>) {
+  const step = definition.steps[firstStepId(definition)];
+  if (!step) throw new Error("Workflow references an unknown first step");
+  return v.object({ ...businessMetadata, input: step.input });
+}
+
+/**
+ * Schema for commands available at this visit. Returns undefined while an
+ * effect is pending or after completion. Authorization is checked by transition.
+ */
+export function getTransitionSchema<C>(
+  definition: RuntimeDefinition<C>,
+  state: WorkflowState,
+) {
+  const view = inspect(definition, state);
+  if (view.status !== "awaiting_input") return undefined;
+
+  const { current } = view;
+  const expectedVisitId = v.literal(current.visit.id);
+  const complete = v.object({
+    ...completeFields,
+    expectedVisitId,
+    stepId: v.literal(current.stepId),
+    input: current.input,
+  });
+  const targets = view.availableActions.returnTo.map(({ stepId }) => stepId);
+  return v.variant(
+    "type",
+    targets.length === 0
+      ? [complete]
+      : [
+          complete,
+          v.object({
+            ...returnFields,
+            expectedVisitId,
+            target: v.picklist(targets),
+          }),
+        ],
+  );
+}
 
 /** Reject lossy JSON values and detach accepted input from caller-owned objects. */
 function jsonSnapshot(value: unknown, ancestors = new Set<object>()): Json {
@@ -388,11 +439,16 @@ function accept<C>(
   };
 }
 
-/** Public runtime boundary: accepts unknown business commands, never executes handlers. */
+/**
+ * Validates and applies a business command in the {@link RuntimeCommand} format.
+ * Use `definition.complete(...)` or `definition.return(...)` to build typed
+ * commands. Command metadata and step inputs are also checked at runtime.
+ * Returns any planned effects for the caller to execute.
+ */
 export function transition<C>(
   definition: RuntimeDefinition<C>,
   state: WorkflowState,
-  rawCommand: unknown,
+  rawCommand: RuntimeCommand,
   options?: TransitionOptions,
 ): TransitionResult {
   const parsed = v.safeParse(commandSchema, rawCommand);

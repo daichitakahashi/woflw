@@ -32,10 +32,12 @@ const metadata = (state: WorkflowState) => ({
   occurredAt: "2026-11-06T00:00:00.000Z",
 });
 function submit(state: WorkflowState, input: unknown) {
+  const visit = state.visits.at(-1);
+  if (!visit) throw new Error("Missing visit");
   const result = transition(declaration, state, {
     ...metadata(state),
     type: "complete",
-    stepId: state.visits.at(-1)?.stepId,
+    stepId: visit.stepId,
     input,
   });
   if (result.type !== "accepted") throw new Error(result.reason);

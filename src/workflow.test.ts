@@ -3,6 +3,7 @@ import { assert, expect, test } from "vitest";
 import { sealRequest } from "../examples/seal-request.ts";
 import type {
   Effect,
+  RuntimeCommand,
   TransitionOptions,
   TransitionResult,
   WorkflowState,
@@ -11,6 +12,8 @@ import {
   effectSucceeded,
   executeEffect,
   getHistory,
+  getStartSchema,
+  getTransitionSchema,
   initialState,
   inspect,
   start,
@@ -53,6 +56,73 @@ function rejected(
   assert.strictEqual(result.reason, reason);
   assert.strictEqual(result.state, state);
 }
+
+test("the start schema validates metadata and applies the first step's input schema", () => {
+  const flow = workflow(({ step }) => ({
+    name: "start-schema",
+    steps: {
+      first: step(v.pipe(v.string(), v.transform(Number))),
+      second: step(v.number()),
+    },
+  }));
+  const schema = getStartSchema(flow);
+  const metadata = { userId: "requester", commandId: "start", occurredAt };
+  expect(v.parse(schema, { ...metadata, input: "15" })).toEqual({
+    ...metadata,
+    input: 15,
+  });
+  expect(v.safeParse(schema, { ...metadata, input: 15 }).success).toBe(false);
+  expect(
+    v.safeParse(schema, { ...metadata, userId: "", input: "15" }).success,
+  ).toBe(false);
+  const started = accepted(start(flow, "15", metadata));
+  expect(started.state.visits[0]?.input).toBe(15);
+});
+
+test("the transition schema validates input and commands for the current visit", () => {
+  const state = initialState(definition);
+  const firstSchema = getTransitionSchema(definition, state);
+  assert.ok(firstSchema);
+  const submit = definition.complete("request", request, meta(state));
+  expect(v.safeParse(firstSchema, submit).success).toBe(true);
+  expect(v.safeParse(firstSchema, { ...submit, input: {} }).success).toBe(
+    false,
+  );
+  expect(
+    v.safeParse(firstSchema, definition.return("request", meta(state))).success,
+  ).toBe(false);
+
+  const approval = accepted(transition(definition, state, submit)).state;
+  const approvalSchema = getTransitionSchema(definition, approval);
+  assert.ok(approvalSchema);
+  const back = definition.return("request", meta(approval));
+  expect(v.safeParse(approvalSchema, back).success).toBe(true);
+  expect(
+    v.safeParse(approvalSchema, { ...back, target: "completion" }).success,
+  ).toBe(false);
+  expect(
+    v.safeParse(approvalSchema, { ...submit, ...meta(approval) }).success,
+  ).toBe(false);
+  const returned = accepted(transition(definition, approval, back)).state;
+  const returnedSchema = getTransitionSchema(definition, returned);
+  assert.ok(returnedSchema);
+  expect(v.safeParse(returnedSchema, submit).success).toBe(false);
+  expect(
+    v.safeParse(returnedSchema, { ...submit, ...meta(returned) }).success,
+  ).toBe(true);
+
+  const waiting = pending();
+  expect(getTransitionSchema(definition, waiting.state)).toBeUndefined();
+  const done = accepted(
+    effectSucceeded(
+      definition,
+      waiting.state,
+      notify(waiting.state, effectOf(waiting)),
+    ),
+  );
+  expect(getTransitionSchema(definition, done.state)).toBeUndefined();
+});
+
 function complete(state: WorkflowState, input: unknown) {
   return accepted(
     transition(definition, state, {
@@ -189,11 +259,12 @@ test("business commands require a string user ID", () => {
   const { userId: _, ...metadata } = meta(state);
   const withoutUserId = {
     ...metadata,
-    type: "complete",
+    type: "complete" as const,
     stepId: "request",
     input: request,
   };
   for (const command of [withoutUserId, { ...withoutUserId, userId: 123 }]) {
+    // @ts-expect-error Exercise runtime rejection for invalid user IDs.
     rejected(transition(definition, state, command), "invalid_command", state);
   }
 });
@@ -205,7 +276,7 @@ test("invalid input is rejected without mutation and its command ID remains usab
     type: "complete",
     stepId: "request",
     input: {},
-  };
+  } satisfies RuntimeCommand;
   const result = transition(definition, state, command);
   rejected(result, "invalid_input", state);
   if (result.type === "rejected") assert.ok(result.issues?.length);
@@ -375,12 +446,11 @@ test("effect plan holds the accepted input and blocks complete/return until succ
     "effect_pending",
     result.state,
   );
-  const replay = {
-    ...meta(completion()),
-    type: "complete",
-    stepId: "completion",
-    input: { scannedDocumentKey: "scanned.pdf" },
-  };
+  const replay = definition.complete(
+    "completion",
+    { scannedDocumentKey: "scanned.pdf" },
+    meta(completion()),
+  );
   rejected(
     transition(definition, result.state, replay),
     "duplicate_command",
@@ -579,6 +649,7 @@ test("runtime boundaries reject malformed commands and keep business/runtime cha
     { ...meta(state), type: "return", target: "request", reason: 1 },
     { ...meta(state), type: "effect_succeeded", effectId: "e" },
   ]) {
+    // @ts-expect-error Exercise runtime rejection for malformed commands.
     rejected(transition(definition, state, command), "invalid_command", state);
   }
   rejected(
@@ -670,7 +741,7 @@ test("success, duplicate complete and return are pure against frozen pending/act
   );
   assert.strictEqual(current(pendingResult.state).status, "awaiting_effect");
   const state = deepFreeze(completion());
-  const back = { ...meta(state), type: "return", target: "request" };
+  const back = definition.return("request", meta(state));
   assert.deepEqual(
     transition(definition, state, back),
     transition(definition, state, back),
@@ -714,13 +785,11 @@ test("accepted commands preserve separate input acceptance and effect completion
 test("return timestamps, source, destination, reason and old input can be displayed after resubmission and JSON restoration", () => {
   const before = deepFreeze(completion());
   const returnAt = "2026-11-03T09:00:00.000Z";
-  const returnCommand = {
-    ...meta(before),
-    type: "return",
-    target: "request",
-    reason: "宛先修正",
-    occurredAt: returnAt,
-  };
+  const returnCommand = definition.return(
+    "request",
+    { ...meta(before), occurredAt: returnAt },
+    "宛先修正",
+  );
   const returned = accepted(transition(definition, before, returnCommand));
   const resubmission = definition.complete(
     "request",
@@ -807,6 +876,7 @@ test.each([
     rejected(
       transition(definition, start, {
         ...completeCommand,
+        // @ts-expect-error Exercise runtime rejection for non-string timestamps.
         occurredAt: invalidTime,
       }),
       "invalid_command",
@@ -819,6 +889,7 @@ test.each([
         ...meta(approvalState),
         type: "return",
         target: "request",
+        // @ts-expect-error Exercise runtime rejection for non-string timestamps.
         occurredAt: invalidTime,
       }),
       "invalid_command",
@@ -840,6 +911,7 @@ test.each([
 test("a missing timestamp is rejected, while valid leap dates and arbitrary event order are preserved", () => {
   const state = initialState(definition);
   rejected(
+    // @ts-expect-error Exercise runtime rejection for a missing timestamp.
     transition(definition, state, {
       type: "complete",
       stepId: "request",
